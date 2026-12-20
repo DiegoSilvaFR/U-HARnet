@@ -249,7 +249,8 @@ The downstream pipeline evaluates each dataset using the same 0%, 25% and 100% H
 ### Run everything
 
 ```bash
-bash run_pipeline.sh                       # five datasets, Fig. 4, kappa/rho analysis and map
+bash run_pipeline.sh                       # five datasets, Fig. 4, kappa/rho analysis and map,
+                                           # motion controls and retrieval heatmaps
 DATASETS="harth usc" bash run_pipeline.sh  # a subset
 SKIP_DOWNSTREAM=1 bash run_pipeline.sh     # figures and analysis only (results already computed)
 ```
@@ -311,7 +312,7 @@ python downstream_experiments.py \
 
 ### Alignment scores
 
-For each upstream uncertainty source, the linear probe evaluates five risk-ranking scores:
+For each upstream uncertainty source, the linear probe evaluates five risk-ranking scores, plus three motion-intensity controls:
 
 | ID | Score | Meaning |
 | --- | --- | --- |
@@ -320,8 +321,13 @@ For each upstream uncertainty source, the linear probe evaluates five risk-ranki
 | **C** | HAR predictive entropy | Uncertainty from the downstream classifier alone |
 | **D** | Logistic(HR uncertainty, HAR entropy) | Fuse both uncertainty signals |
 | **E** | Logistic(HAR entropy) | Calibrated HAR-only baseline; controls for the logistic alignment step |
+| **F** | Logistic(motion) | Aligned motion intensity; label-using counterpart of B |
+| **G** | Logistic(motion, HAR entropy) | Motion intensity as the complement of entropy; counterpart of D |
+| **H** | Logistic(HR uncertainty, motion, HAR entropy) | HR uncertainty added to motion and entropy |
 
 The principal fusion contrast is **D vs E** (does HR uncertainty add information beyond HAR entropy after comparable alignment?). **B vs A** isolates the value of aligning the upstream score. The outer test subject is excluded from training the HAR probe, the normalization used by logistic calibration, and the error-alignment models.
+
+F, G and H are fitted on the same inner out-of-fold errors and entropies as B, D and E, so they leave the probes and the A-E scores unchanged. Their predefined contrasts are **G vs E** (motion beyond entropy), **D vs G** (HR vs motion as the complement of entropy), **H vs G** (HR beyond motion and entropy) and **B vs F** (aligned HR vs aligned motion). In the statistics CSVs they form separate Holm families (`family = motion_control` in `alignment_pairwise_holm_<dataset>.csv` and `aurc_vs_random_<dataset>.csv`), and they are left out of the Friedman/post-hoc tests, so the A-E corrections are the same as without them. In the JSON they appear as `<head>/logistic_motion` (F), `<head>/motion_fusion` (G) and `<head>/full_fusion` (H); F and G do not depend on the head and, like C and E, are repeated under each head.
 
 ### Re-analyze results without rerunning inference
 
@@ -365,12 +371,30 @@ probe: `subject`, `window` (position in the subject's recording), `y_true`,
 `y_pred`, `loss` (0/1 HAR error), `retrieval_loss` (0/1 nearest-neighbour error),
 `motion` (motion-intensity baseline: SD of the acceleration magnitude over the
 window, in g), `har_entropy` (C), `logistic_har_entropy` (E) and, per HR source,
-`<head>` (A), `<head>/logistic_hr` (B) and `<head>/fusion` (D). They are exactly
+`<head>` (A), `<head>/logistic_hr` (B) and `<head>/fusion` (D), and the motion controls
+`logistic_motion` (F), `motion_fusion` (G) and `<head>/full_fusion` (H). They are exactly
 the scores behind the AURC values in the JSON, so the subject-level AURC can be
 recomputed from them (verified to machine precision). If `pyarrow` is not
 installed they are written as `.csv.gz`. Use `--no-save-windows` to skip them.
-The motion score is stored for offline analysis only; it does not enter the
-logistic alignment/fusion models or any of the statistics CSVs above.
+Raw motion intensity is analysed from these files (kappa_rho_analysis.py and the
+retrieval heatmap); its logistic controls F-H are in the JSON and the CSVs.
+
+### Motion controls and retrieval heatmaps (Supplementary)
+
+```bash
+python plot_motion_controls_heatmap.py --output-dir figures
+python plot_retrieval_aurc_improvement_heatmap.py --windows downstream_results \
+  --output-dir figures --verify --require-motion
+```
+
+`plot_motion_controls_heatmap.py` draws the four motion contrasts (G-E, D-G, H-G,
+B-F) as mean paired differences in relative AURC improvement (percentage points),
+with dots for Holm-significant two-sided Wilcoxon tests, and writes
+`motion_controls_summary.csv` and `motion_controls_vs_random.csv` (F, G, H against
+random rejection). It prints, for each contrast, how many settings favour the first
+strategy and how many are significant. The retrieval heatmap adds a motion row under
+each HR head, computed from the per-window `retrieval_loss` and `motion` columns.
+Both scripts write a labelled `_preview` file when inputs are incomplete.
 
 ### Fig. 4 with significance markers
 
@@ -632,9 +656,9 @@ The observations below reflect the repository source inspected on **2026-11-02**
 
 5. **Checkpoints and dataset licenses.** The source code alone cannot regenerate model weights or private/third-party datasets. Provide authorized checkpoints and data locally, and respect each dataset's distribution terms. No model accuracy or statistical significance is promised for a new dataset without running its evaluation.
 
-6. **Memory and runtime.** Retrieval is an exact, GPU-based nearest-neighbor search over the full embedding gallery, using `float32` and bounded matrix-multiplication blocks. Although this avoids allocating a full all-pairs matrix, very large datasets still require significant CPU RAM, GPU memory, and compute. Fine-tuned upstream inference currently loads a full subject's windows, and the full downstream pipeline repeats inference and nested LOSO fits across models and subjects. Start by validating input files and checkpoints before a full run.
+6. **Memory and runtime.** Retrieval is an exact nearest-neighbor search, on the GPU when CUDA is available (otherwise on the CPU with scikit-learn, practical only for the smaller datasets) over the full embedding gallery, using `float32` and bounded matrix-multiplication blocks. Although this avoids allocating a full all-pairs matrix, very large datasets still require significant CPU RAM, GPU memory, and compute. Fine-tuned upstream inference currently loads a full subject's windows, and the full downstream pipeline repeats inference and nested LOSO fits across models and subjects. Start by validating input files and checkpoints before a full run.
 
-7. **Reproducibility metadata.** For publication-grade replication, save the Git commit hash, CUDA/PyTorch versions, preprocessing and label mappings, subject lists, model checkpoint hashes, seed settings, and final JSON/CSV outputs alongside the analysis. The scripts fix several local seeds (for example, the HAR probe and random-shuffle helpers), but a fully deterministic GPU execution environment is not enforced globally.
+7. **Reproducibility metadata.** For publication-grade replication, save the Git commit hash, CUDA/PyTorch versions, preprocessing and label mappings, subject lists, model checkpoint hashes, seed settings, and final JSON/CSV outputs alongside the analysis. The scripts fix several local seeds (for example, the HAR probe and random-shuffle helpers), and `downstream_experiments.py --seed` (default 0) seeds the MC Dropout masks; runs before this option drew unseeded masks, so their MC Dropout scores cannot be reproduced exactly. A fully deterministic GPU execution environment is not enforced globally, and the full-batch linear probe can give slightly different results on another device or PyTorch version.
 
 ## Acknowledgments
 

@@ -99,7 +99,9 @@ DATASET_NAMES = OrderedDict([
     ("usc", "USC-HAD"),
 ])
 META_COLUMNS = {"subject", "window", "y_true", "y_pred", "loss", "retrieval_loss",
-                "motion", "har_entropy", "logistic_har_entropy"}
+                "motion", "har_entropy", "logistic_har_entropy",
+                # Motion controls of Eq. (28) (F, G); H is <source>/full_fusion.
+                "logistic_motion", "motion_fusion"}
 STRATEGIES = OrderedDict([
     ("", "raw_hr"),
     ("/logistic_hr", "/logistic_hr"),

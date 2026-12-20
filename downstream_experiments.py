@@ -48,6 +48,19 @@ def window_motion_intensity(X):
     return magnitude.std(axis=1)
 
 
+MOTION_CONTROL_SUFFIXES = ('logistic_motion', 'motion_fusion', 'full_fusion')
+
+
+def _is_motion_control(method):
+    """True for the motion controls F, G, H (<source>/<suffix>) of the probe.
+
+    They have their own predefined contrasts and Holm families, so that adding
+    them leaves the A-E tests, families and corrections unchanged.
+    """
+    parts = str(method).split('/', 1)
+    return len(parts) == 2 and parts[1] in MOTION_CONTROL_SUFFIXES
+
+
 def _write_window_table(frame, path_stem):
     """Write per-window results as Parquet, falling back to gzipped CSV."""
     path_stem = Path(path_stem)
@@ -772,8 +785,20 @@ def retrieval_metrics_gpu(
 
 
 
+def retrieval_metrics_any_device(embeddings, labels, uncertainty):
+    """Exact cosine 1-NN retrieval on the GPU, or on the CPU without CUDA.
+
+    The CPU path (scikit-learn, brute force) is meant for the smaller datasets
+    and for testing; the GPU path is used whenever CUDA is available.
+    """
+    if torch.cuda.is_available():
+        return retrieval_metrics_gpu(embeddings, labels, uncertainty)
+    print('CUDA unavailable: exact cosine retrieval on the CPU (scikit-learn).')
+    return retrieval_metrics(embeddings, labels, uncertainty)
+
+
 class DownstreamUncertainty:
-    
+
     def __init__(self, dataset_root, users_ids, dataset_type=1, alignment_inner_folds=2,
                  dataset_name='dataset', windows_dir=None):
         
@@ -811,9 +836,13 @@ class DownstreamUncertainty:
                     'C': 'HAR predictive entropy',
                     'D': 'logistic(HR uncertainty, HAR entropy)',
                     'E': 'logistic(HAR entropy)',
+                    'F': 'logistic(motion intensity)',
+                    'G': 'logistic(motion intensity, HAR entropy)',
+                    'H': 'logistic(HR uncertainty, motion intensity, HAR entropy)',
                 },
                 'direction': 'larger score means more predicted error',
                 'primary_test': 'D vs E: complementary information from HR',
+                'motion_controls': 'G vs E, D vs G, H vs G, B vs F; separate Holm family',
             },
         }
         self.mlt = OxfordMTLEntropy()
@@ -827,7 +856,7 @@ class DownstreamUncertainty:
         # Compute encoder baseline entropy and ONE global NN search: shared by
         # all uncertainty estimators for the frozen 0% encoder.
         df['u_ce'] = np.asarray(self.mlt.predict(z)).reshape(-1)
-        results = retrieval_metrics_gpu(z, y, df['u_ce'].values)
+        results = retrieval_metrics_any_device(z, y, df['u_ce'].values)
         del z  # Feature table remains in df for the LOSO linear probe.
         correct = results['correct']
         error = (~correct).astype(int)
@@ -889,7 +918,7 @@ class DownstreamUncertainty:
                 z = df[list(range(1024))].to_numpy(dtype=np.float32, copy=False)
                 y = df.y.to_numpy(copy=False)
 
-                results = retrieval_metrics_gpu(z, y, u)
+                results = retrieval_metrics_any_device(z, y, u)
                 del z  # Release temporary matrix before LOSO fitting.
                 print(f"Macro-R@1 {encoder_path} done.")
                 
@@ -950,6 +979,10 @@ class DownstreamUncertainty:
         all_features = df[feature_columns].to_numpy(dtype=np.float32, copy=False)
         all_labels = df.y.to_numpy(copy=False)
         all_user_ids = df.user_id.to_numpy(copy=False)
+        # Motion intensity enters the motion controls F, G and H of Eq. (28),
+        # fitted on the same inner OOF errors as B, D and E.
+        all_motion = (df['motion'].to_numpy(dtype=np.float64)
+                      if 'motion' in df.columns else None)
 
         for fold_idx, user in enumerate(users, start=1):
             test_mask = all_user_ids == user
@@ -971,6 +1004,8 @@ class DownstreamUncertainty:
                 seed=21,
                 return_parameters=True,
                 return_window_scores=True,
+                motion_train=None if all_motion is None else all_motion[train_mask],
+                motion_test=None if all_motion is None else all_motion[test_mask],
             )
             if save_windows:
                 frame = pd.DataFrame({
@@ -1285,6 +1320,10 @@ def compare_paired_results(results, paired_test='wilcoxon'):
     if paired_test not in ('wilcoxon', 'paired_t'):
         raise ValueError('paired_test must be wilcoxon or paired_t')
     long = per_unit_metrics_df(results)
+    # The motion controls F/G/H are tested only through their predefined
+    # contrasts (compare_alignment_methods), so the omnibus tests and their
+    # Holm families keep the original set of methods.
+    long = long[~long.method.map(_is_motion_control)]
     omni, posthoc = [], []
     for (study, metric), sub in long.groupby(['study', 'metric']):
         for comparison, fixed_col, compare_col in (
@@ -1375,18 +1414,29 @@ def compare_alignment_methods(results, paired_test='wilcoxon'):
     """Predefined within-source paired subject tests of the alignment hypotheses.
 
     Holm correction is performed within each dataset (one invocation),
-    finetuning regime, physiological head and metric across the four contrasts.
-    The main contrast is D vs E, controlling for HAR-entropy calibration.
+    finetuning regime, physiological head, metric and contrast family.
+    Family 'hr_alignment' holds the four original contrasts; the main
+    contrast is D vs E, controlling for HAR-entropy calibration. Family
+    'motion_control' holds the four motion-intensity contrasts:
+      G vs E  motion beyond calibrated HAR entropy;
+      D vs G  HR uncertainty vs motion as the complement of entropy;
+      H vs G  HR uncertainty beyond motion and entropy;
+      B vs F  aligned HR uncertainty vs aligned motion.
+    Keeping the families separate leaves the original corrections unchanged.
     """
     from scipy.stats import wilcoxon, ttest_rel
     long = per_unit_metrics_df(results)
     sub = long[long.study == 'classification']
     output = []
     contrasts = (
-        ('B_vs_A', 'logistic_hr', ''),
-        ('D_vs_E', 'fusion', 'logistic_har_entropy'),
-        ('D_vs_B', 'fusion', 'logistic_hr'),
-        ('D_vs_C', 'fusion', 'har_entropy'),
+        ('B_vs_A', 'logistic_hr', '', 'hr_alignment'),
+        ('D_vs_E', 'fusion', 'logistic_har_entropy', 'hr_alignment'),
+        ('D_vs_B', 'fusion', 'logistic_hr', 'hr_alignment'),
+        ('D_vs_C', 'fusion', 'har_entropy', 'hr_alignment'),
+        ('G_vs_E', 'motion_fusion', 'logistic_har_entropy', 'motion_control'),
+        ('D_vs_G', 'fusion', 'motion_fusion', 'motion_control'),
+        ('H_vs_G', 'full_fusion', 'motion_fusion', 'motion_control'),
+        ('B_vs_F', 'logistic_hr', 'logistic_motion', 'motion_control'),
     )
     for regime, reg_data in results.get('classification', {}).items():
         sources = sorted({m.split('/')[0] for m in
@@ -1397,7 +1447,7 @@ def compare_alignment_methods(results, paired_test='wilcoxon'):
                 relevant = sub[(sub.finetuning == regime) & (sub.metric == metric)]
                 wide = relevant.pivot_table(index='unit', columns='method',
                                             values='value', aggfunc='first')
-                for label, left, right in contrasts:
+                for label, left, right, family in contrasts:
                     a = source + '/' + left if left else source
                     b = source + '/' + right if right else source
                     if a not in wide.columns or b not in wide.columns:
@@ -1414,7 +1464,8 @@ def compare_alignment_methods(results, paired_test='wilcoxon'):
                         t = wilcoxon(delta, alternative='two-sided'); stat, p = t.statistic, t.pvalue
                     output.append({
                         'finetuning': regime, 'upstream_head': source,
-                        'metric': metric, 'contrast': label, 'method_a': a,
+                        'metric': metric, 'family': family,
+                        'contrast': label, 'method_a': a,
                         'method_b': b, 'n_pairs': len(paired),
                         'mean_a': float(paired[a].mean()),
                         'mean_b': float(paired[b].mean()),
@@ -1424,7 +1475,8 @@ def compare_alignment_methods(results, paired_test='wilcoxon'):
     out = pd.DataFrame(output)
     if len(out):
         out['p_holm'] = np.nan
-        for _, ids in out.groupby(['finetuning', 'upstream_head', 'metric']).groups.items():
+        for _, ids in out.groupby(['finetuning', 'upstream_head', 'metric',
+                                   'family']).groups.items():
             out.loc[ids, 'p_holm'] = _holm_adjust(out.loc[ids, 'p'].values)
     return out
 
@@ -1435,8 +1487,11 @@ def compare_aurc_to_random(results, min_subjects=3):
 
     Each held-out subject contributes a single delta = R_all - AURC.
     Positive delta means lower selective risk than random rejection.
-    Holm families are (study, finetuning, upstream_head) WITHIN this dataset:
-      * classification: A/B/C/D/E within the same upstream HR head;
+    Holm families are (study, finetuning, upstream_head, family) WITHIN this
+    dataset:
+      * classification: A/B/C/D/E within the same upstream HR head
+        (family 'primary'), and separately the motion controls F/G/H of that
+        head (family 'motion_control'), so the A-E corrections are unchanged;
       * retrieval: all reported uncertainty heads for the regime.
 
     These are additional tests, independent of the A/B/C/D/E pairwise contrasts.
@@ -1483,6 +1538,7 @@ def compare_aurc_to_random(results, min_subjects=3):
             'study': study,
             'finetuning': regime,
             'upstream_head': upstream_head,
+            'family': 'motion_control' if _is_motion_control(method) else 'primary',
             'method': method,
             'n_subjects': n,
             'mean_R_all': float(arr[:, 0].mean()),
@@ -1503,14 +1559,15 @@ def compare_aurc_to_random(results, min_subjects=3):
             upstream_head = str(method).split('/', 1)[0]
             add_one('classification', regime, upstream_head, method, subject_metrics)
 
-    cols = ('study', 'finetuning', 'upstream_head', 'method', 'n_subjects',
+    cols = ('study', 'finetuning', 'upstream_head', 'family', 'method', 'n_subjects',
             'mean_R_all', 'mean_AURC', 'mean_gain_R_all_minus_AURC',
             'n_beneficial', 'test', 'p', 'p_holm')
     out = pd.DataFrame(rows)
     if out.empty:
         return pd.DataFrame(columns=cols)
     out['p_holm'] = np.nan
-    for _, ids in out.groupby(['study', 'finetuning', 'upstream_head']).groups.items():
+    for _, ids in out.groupby(['study', 'finetuning', 'upstream_head',
+                               'family']).groups.items():
         out.loc[ids, 'p_holm'] = _holm_adjust(out.loc[ids, 'p'].to_numpy(dtype=float))
     return out.loc[:, cols]
 
@@ -1568,9 +1625,15 @@ def run_downstream_pipeline():
     parser.add_argument('--no-save-windows', action='store_true',
                         help='Do not save per-window held-out scores '
                              '(needed by kappa_rho_analysis.py).')
+    parser.add_argument('--seed', type=int, default=0,
+                        help='Global seed, set before inference so that MC Dropout '
+                             'masks are reproducible on a given device (default 0). '
+                             'The probes keep their own fixed seeds.')
     args = parser.parse_args()
     dataset_name = args.dataset_name
     output_dir = Path(args.output_dir)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
 
     if args.analyze_json:
         with open(args.analyze_json, encoding='utf-8') as handle:

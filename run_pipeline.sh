@@ -61,7 +61,16 @@ echo "=== Information-alignment map"
 "$PYTHON" plot_information_alignment_map.py \
   --summary figures/kappa_rho_summary.csv --output-dir figures
 
+echo "=== Motion controls of Eq. (28): F, G, H and their contrasts"
+"$PYTHON" plot_motion_controls_heatmap.py --output-dir figures
+
+echo "=== Retrieval AURC heatmap with the motion baseline (Supplementary)"
+"$PYTHON" plot_retrieval_aurc_improvement_heatmap.py --windows downstream_results \
+  --output-dir figures --verify --require-motion
+
 echo "Done. Main outputs in figures/:"
 echo "  aurc_relative_improvement_heatmap.{pdf,png}   (Fig. 4)"
 echo "  kappa_rho_summary.csv, conditional_information.csv"
 echo "  information_alignment_map.{pdf,png}"
+echo "  motion_controls_heatmap.{pdf,png}, motion_controls_summary.csv, motion_controls_vs_random.csv"
+echo "  retrieval_aurc_relative_improvement_heatmap.{pdf,png} and _summary.csv"

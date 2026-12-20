@@ -11,7 +11,16 @@ C  HAR predictive entropy
 D  logistic(HR uncertainty, HAR entropy)
 E  logistic(HAR entropy)
 
+Motion-intensity controls (only when the motion score is passed; same
+inner-OOF fit as B/D/E, so they are directly comparable):
+F  logistic(motion)
+G  logistic(motion, HAR entropy)
+H  logistic(HR uncertainty, motion, HAR entropy)
+
 Use A vs B for direction correction, D vs E for complementary information.
+Motion controls: G vs E (motion beyond entropy), D vs G (HR vs motion as the
+complement of entropy), H vs G (HR beyond motion and entropy), B vs F
+(aligned HR vs aligned motion).
 """
 
 import warnings
@@ -163,6 +172,7 @@ def train_test_linear_probe_with_alignment(
     X_train, X_test, y_train, y_test, u_train, u_test, train_user_ids,
     epochs=100, inner_folds=2, seed=21, method_names=None,
     return_parameters=False, return_window_scores=False,
+    motion_train=None, motion_test=None,
 ):
     """Fit A/B/C/D/E per HR uncertainty source, on one outer LOSO split.
 
@@ -187,6 +197,17 @@ def train_test_linear_probe_with_alignment(
       'logistic_har_entropy' (E), and for every source the keys
       <source> (A), <source>/logistic_hr (B) and <source>/fusion (D).
     These are exactly the scores used for the AURC values in the output.
+
+    With motion_train and motion_test (motion intensity of the outer-training
+    and held-out windows), three motion controls are added for every source,
+    fitted on the same inner OOF errors and entropies as B/D/E:
+      <source>/logistic_motion       F logistic motion only
+      <source>/motion_fusion         G logistic motion + entropy
+      <source>/full_fusion           H logistic HR + motion + entropy
+    F and G do not depend on the source; like C and E they are repeated under
+    each source. The window scores then also hold 'logistic_motion' (F),
+    'motion_fusion' (G) and <source>/full_fusion (H). The motion controls do
+    not change the probes, the inner folds or the A-E scores.
     """
     X_train = np.asarray(X_train)
     X_test = np.asarray(X_test)
@@ -217,6 +238,15 @@ def train_test_linear_probe_with_alignment(
                              for c in u_train.columns}
     if set(names) != set(u_train.columns):
         raise ValueError('method_names must map every uncertainty column')
+    use_motion = motion_train is not None or motion_test is not None
+    if use_motion:
+        if motion_train is None or motion_test is None:
+            raise ValueError('motion_train and motion_test must be given together')
+        m_cal = np.asarray(motion_train, dtype=np.float64).reshape(-1)
+        m_outer = np.asarray(motion_test, dtype=np.float64).reshape(-1)
+        if (len(m_cal) != len(X_train) or len(m_outer) != len(X_test)
+                or not np.isfinite(m_cal).all() or not np.isfinite(m_outer).all()):
+            raise ValueError('Motion arrays must align with the windows and be finite')
 
     # Inner out-of-fold predictions: no training subject predicts itself.
     oof_entropy = np.full(len(X_train), np.nan, dtype=np.float64)
@@ -259,6 +289,19 @@ def train_test_linear_probe_with_alignment(
         'har_entropy': np.asarray(test_entropy, dtype=np.float64),
         'logistic_har_entropy': np.asarray(aligned_entropy, dtype=np.float64),
     }
+    if use_motion:
+        # F and G: motion intensity alone and with HAR entropy, fitted on the
+        # same inner OOF errors as the HR-based maps.
+        motion_calibrator = _fit_error_logistic(m_cal[:, None], oof_error, 'motion')
+        motion_fusion_calibrator = _fit_error_logistic(
+            np.column_stack([m_cal, oof_entropy]), oof_error, 'motion fusion')
+        aligned_motion = _logistic_score(motion_calibrator, m_outer[:, None])
+        motion_fused = _logistic_score(
+            motion_fusion_calibrator, np.column_stack([m_outer, test_entropy]))
+        parameters['motion'] = _logistic_coefficients(motion_calibrator)
+        parameters['motion_fusion'] = _logistic_coefficients(motion_fusion_calibrator)
+        window_scores['logistic_motion'] = np.asarray(aligned_motion, dtype=np.float64)
+        window_scores['motion_fusion'] = np.asarray(motion_fused, dtype=np.float64)
     for column in u_train.columns:
         source = str(names[column])
         u_cal = np.asarray(u_train[column], dtype=np.float64).reshape(-1)
@@ -287,6 +330,19 @@ def train_test_linear_probe_with_alignment(
         window_scores[source] = u_outer
         window_scores[base + 'logistic_hr'] = np.asarray(aligned_hr, dtype=np.float64)
         window_scores[base + 'fusion'] = np.asarray(fused, dtype=np.float64)
+        if use_motion:
+            # H: HR uncertainty, motion and entropy in one logistic map.
+            full_calibrator = _fit_error_logistic(
+                np.column_stack([u_cal, m_cal, oof_entropy]), oof_error,
+                source + '/full_fusion')
+            full_fused = _logistic_score(
+                full_calibrator, np.column_stack([u_outer, m_outer, test_entropy]))
+            parameters['by_upstream_source'][source]['full_fusion'] = (
+                _logistic_coefficients(full_calibrator))
+            output[base + 'logistic_motion'] = _selective_metrics(test_error, aligned_motion)
+            output[base + 'motion_fusion'] = _selective_metrics(test_error, motion_fused)
+            output[base + 'full_fusion'] = _selective_metrics(test_error, full_fused)
+            window_scores[base + 'full_fusion'] = np.asarray(full_fused, dtype=np.float64)
     result = (output, parameters) if return_parameters else (output,)
     if return_window_scores:
         result = result + (window_scores,)
