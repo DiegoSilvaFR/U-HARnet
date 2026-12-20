@@ -1,8 +1,30 @@
 #!/usr/bin/env python3
-"""Information--alignment map (Theorem 1): kappa (x) versus rho (y).
+"""Information--alignment figures (Theorem 1).
 
-Reads figures/kappa_rho_summary.csv produced by kappa_rho_analysis.py and
-draws one panel per ranking strategy (rows) and fine-tuning regime (columns).
+Reads figures/kappa_rho_summary.csv produced by kappa_rho_analysis.py and writes
+three figures to --output-dir:
+
+  alignment_heatmap.{pdf,png}
+      Fig. 5 of the paper. Alignment rho of every setting, in the same rows and
+      columns as the AURC heatmap of Fig. 4 (plot_aurc_improvement_heatmap.py):
+      head blocks (Gaussian, Student-t, MC Dropout, CE), score rows (raw HR,
+      motion, aligned HR, HAR entropy), regime blocks and datasets. The value is
+      printed in each cell; a dot marks a 95% subject-bootstrap interval of rho
+      that excludes 0. Because the relative improvement equals 100 * kappa * rho
+      and kappa > 0 wherever information is detected, the colours of this heatmap
+      follow those of Fig. 4 cell by cell. Settings without detected information
+      (rho undefined) are gray and marked "n.d.".
+
+  information_by_score.{pdf,png}
+      Supplementary figure. Information kappa of every setting, one strip per
+      score, coloured by dataset; the black bar is the median over the HR-head
+      settings (the CE reference, drawn as diamonds, is left out of the median).
+
+  information_alignment_map.{pdf,png}   (skipped with --no-map)
+      kappa versus rho map with 95% intervals, described below. Not used in the
+      paper; kept for inspection.
+
+The map draws one panel per ranking strategy (rows) and fine-tuning regime (columns).
 Each point is one dataset (color) and HR head (marker), with 95% subject
 bootstrap intervals. Gray curves are constant relative improvement
 100 * Delta / R_all = 100 * rho * kappa, labelled once (in %) in the top-right panel.
@@ -19,12 +41,15 @@ then does the legend show them.
 By Corollary 1, logistic alignment cannot change kappa: comparing the
 "Raw HR" and "Aligned HR" rows, points should move vertically only.
 
+All figures are drawn at their printed width (default 7.16 in).
+
 Usage (repository root):
     python plot_information_alignment_map.py
-    python plot_information_alignment_map.py --rows raw_hr /logistic_hr \
-        --summary figures/kappa_rho_summary.csv --output-dir figures
+    python plot_information_alignment_map.py --summary figures/kappa_rho_summary.csv \
+        --output-dir figures --no-map
+    python plot_information_alignment_map.py --rows raw_hr /logistic_hr   # map rows only
 
-Outputs: information_alignment_map.pdf / .png
+Outputs: alignment_heatmap, information_by_score, information_alignment_map (.pdf/.png)
 """
 
 from __future__ import annotations
@@ -36,7 +61,10 @@ from pathlib import Path
 import matplotlib as mpl
 mpl.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import TwoSlopeNorm
 from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 import numpy as np
 import pandas as pd
 
@@ -106,7 +134,7 @@ def draw_iso_curves(ax, x_max, y_lim, label):
                     va="top" if d > 0 else "bottom", zorder=0)
 
 
-def make_figure(df, rows, fig_width=7.16, x_max=1.3, y_lim=None):
+def make_map_figure(df, rows, fig_width=7.16, x_max=1.3, y_lim=None):
     if y_lim is None:
         reach = np.nanmax(np.abs(df.loc[df["detected"], ["rho_lo", "rho_hi"]].to_numpy()))
         y_lim = max(1.0, float(reach)) + 0.06
@@ -184,31 +212,196 @@ def make_figure(df, rows, fig_width=7.16, x_max=1.3, y_lim=None):
     return fig
 
 
+# ----------------------------------------------------------------------------
+# Fig. 5: alignment heatmap in the layout of Fig. 4
+# ----------------------------------------------------------------------------
+HEAT_ROWS = [("raw_hr", "Raw HR"), ("motion", "Motion"),
+             ("/logistic_hr", "Aligned HR"), ("/har_entropy", "HAR entropy")]
+CE_ROWS = [("raw_hr", "Raw CE"), ("/logistic_hr", "Aligned CE")]
+HEAD_BLOCKS = [("gaussian", "Gaussian\nNLL"), ("student_t", "Student-t\nNLL"),
+               ("mc_dropout", "MC\nDropout"), ("CE", "CE\n(0% only)")]
+MISSING = "#e6e6e6"
+
+
+def _style():
+    plt.rcParams.update({"font.family": "serif",
+                         "font.serif": ["DejaVu Serif", "Times New Roman", "serif"],
+                         "mathtext.fontset": "dejavuserif",
+                         "font.size": BASE, "pdf.fonttype": 42, "ps.fonttype": 42})
+
+
+def load_summary(summary: Path) -> pd.DataFrame:
+    df = pd.read_csv(summary)
+    df["detected"] = df["information_detected"].map(_detected)
+    return df
+
+
+def cell_value(df, head, strategy, depth, dataset):
+    """One summary row, or None. At 0%, entropy and motion are shared by all heads."""
+    hit = df[(df["head"] == head) & (df["strategy"] == strategy)
+             & (df["fine_tuning_pct"] == depth) & (df["dataset"] == dataset)]
+    if hit.empty and depth == 0 and strategy in SHARED_AT_ZERO:
+        hit = df[(df["strategy"] == strategy) & (df["fine_tuning_pct"] == 0)
+                 & (df["dataset"] == dataset)]
+    return None if hit.empty else hit.iloc[0]
+
+
+def make_heatmap_figure(df, fig_width=7.16, vmax=0.8):
+    _style()
+    datasets = [d for d in DATASET_COLORS if d in set(df["dataset"])]
+    heads = set(df["head"])
+    gap_x, gap_y, cell_h = 0.5, 0.35, 0.255          # gaps in cell units; row height in inches
+    rows, blocks, y = [], [], 0.0
+    for head, label in HEAD_BLOCKS:
+        if head not in heads:
+            continue
+        y0 = y
+        for strategy, row_label in (CE_ROWS if head == "CE" else HEAT_ROWS):
+            rows.append((head, strategy, row_label, y))
+            y += 1
+        blocks.append((label, (y0 + y) / 2))
+        y += gap_y
+    y_tot = y - gap_y
+    n = len(datasets)
+    x_tot = len(DEPTHS) * n + (len(DEPTHS) - 1) * gap_x
+    top_in, bottom_in, left_in = 0.3, 1.05, 1.5
+    fig_h = y_tot * cell_h + top_in + bottom_in
+    fig = plt.figure(figsize=(fig_width, fig_h))
+    ax = fig.add_axes([left_in / fig_width, bottom_in / fig_h,
+                       0.995 - left_in / fig_width, y_tot * cell_h / fig_h])
+    cmap = plt.get_cmap("RdBu")
+    norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
+    undetected = False
+    for head, strategy, row_label, yy in rows:
+        for b, depth in enumerate(DEPTHS):
+            for j, dataset in enumerate(datasets):
+                x = b * (n + gap_x) + j
+                q = cell_value(df, head, strategy, depth, dataset)
+                if q is None or not q["detected"] or not np.isfinite(q["rho"]):
+                    text = "\u2013" if q is None else "n.d."
+                    undetected |= q is not None
+                    ax.add_patch(Rectangle((x, yy), 1, 1, facecolor=MISSING, edgecolor="white", lw=1))
+                    ax.text(x + 0.5, yy + 0.5, text, ha="center", va="center", fontsize=SMALL,
+                            color="#8a8a8a")
+                    continue
+                rho = float(q["rho"])
+                ax.add_patch(Rectangle((x, yy), 1, 1, facecolor=cmap(norm(rho)), edgecolor="white", lw=1))
+                ink = "white" if abs(rho) > 0.45 else "#222222"
+                ax.text(x + 0.5, yy + 0.56, f"{rho:+.2f}".replace("-", "\u2212"), ha="center",
+                        va="center", fontsize=SMALL, color=ink)
+                if q["rho_lo"] > 0 or q["rho_hi"] < 0:
+                    ax.plot(x + 0.9, yy + 0.17, "o", ms=1.6, color=ink)
+        ax.text(-0.12, yy + 0.5, row_label, ha="right", va="center", fontsize=SMALL)
+    for label, yc in blocks:
+        ax.text(-2.05, yc, label, ha="right", va="center", fontsize=BASE, linespacing=1.1)
+    for b, depth in enumerate(DEPTHS):
+        x0 = b * (n + gap_x)
+        ax.text(x0 + n / 2, -0.3, TITLES[depth], ha="center", va="bottom", fontsize=BASE,
+                fontweight="bold")
+        for j, dataset in enumerate(datasets):
+            ax.text(x0 + j + 0.5, y_tot + 0.2, dataset, ha="right", va="top", rotation=30,
+                    rotation_mode="anchor", fontsize=SMALL)
+    ax.set_xlim(0, x_tot)
+    ax.set_ylim(y_tot + 0.05, -0.05)
+    ax.axis("off")
+    cax = fig.add_axes([0.36, 0.32 / fig_h, 0.45, 0.1 / fig_h])
+    cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation="horizontal")
+    cb.set_ticks(np.linspace(-vmax, vmax, 5))
+    cb.ax.tick_params(labelsize=SMALL, length=2.5, width=0.6)
+    cb.outline.set_linewidth(0.6)
+    note = r"alignment $\hat\rho$ ($<0$: worse than random rejection)  $\cdot$  $\bullet$ 95% interval excludes 0"
+    if undetected:
+        note += "  $\\cdot$  n.d.: no information detected"
+    cb.set_label(note, fontsize=SMALL)
+    return fig
+
+
+# ----------------------------------------------------------------------------
+# Supplementary: information of every setting, one strip per score
+# ----------------------------------------------------------------------------
+STRIP_ORDER = [("raw_hr", "Raw HR"), ("motion", "Motion"),
+               ("/logistic_hr", "Aligned HR"), ("/har_entropy", "HAR entropy")]
+
+
+def make_information_strip(df, fig_width=7.16):
+    _style()
+    pts = load_points_frame(df, [s for s, _ in STRIP_ORDER])
+    fig, ax = plt.subplots(figsize=(fig_width, 2.3))
+    rng = np.random.default_rng(0)
+    for i, (strategy, _) in enumerate(STRIP_ORDER):
+        sub = pts[pts["strategy"] == strategy]
+        for _, q in sub.iterrows():
+            marker = "D" if q["head"] == "CE" else "o"
+            ax.plot(i + rng.uniform(-0.2, 0.2), q["rel_kappa"], marker, ms=3.3 if marker == "o" else 3.0,
+                    color=DATASET_COLORS.get(q["dataset"], "#888888"), mec="white", mew=0.3, zorder=3)
+        med = sub.loc[sub["head"] != "CE", "rel_kappa"].median()
+        ax.plot([i - 0.3, i + 0.3], [med, med], color="black", lw=1.4, zorder=4)
+        ax.text(i + 0.33, med, f"{med:.2f}", va="center", ha="left", fontsize=SMALL, color=INK)
+    ax.axhline(0, color=MUTED, lw=0.6, zorder=1)
+    ax.set_xticks(range(len(STRIP_ORDER)))
+    ax.set_xticklabels([label for _, label in STRIP_ORDER], fontsize=BASE)
+    ax.set_xlim(-0.5, len(STRIP_ORDER) - 0.5)
+    ax.set_ylim(0, 1.25)
+    ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+    ax.set_ylabel("information $\\hat\\kappa$\n(relative to $R_{\\mathrm{all}}$)", fontsize=BASE)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.tick_params(labelsize=SMALL, length=2.5, width=0.6)
+    handles = [Line2D([], [], marker="o", ls="none", color=col, mec="white", mew=0.3, ms=5, label=name)
+               for name, col in DATASET_COLORS.items() if name in set(pts["dataset"])]
+    if (pts["head"] == "CE").any():
+        handles.append(Line2D([], [], marker="D", ls="none", color="#9a9a9a", ms=4,
+                              label="CE reference (0%)"))
+    handles.append(Line2D([], [], color="black", lw=1.4, label="median over HR heads"))
+    fig.legend(handles=handles, loc="upper center", ncol=len(handles), frameon=False,
+               fontsize=SMALL, bbox_to_anchor=(0.55, 1.0), columnspacing=1.1, handletextpad=0.3)
+    fig.subplots_adjust(left=0.11, right=0.99, top=0.86, bottom=0.13)
+    return fig
+
+
+def load_points_frame(df, rows):
+    """Like load_points, from an already loaded summary (one point per shared 0% setting)."""
+    df = df[df["strategy"].isin(rows)].copy()
+    zero_shared = (df["fine_tuning_pct"] == 0) & df["strategy"].isin(SHARED_AT_ZERO)
+    return pd.concat([df[~zero_shared],
+                      df[zero_shared].drop_duplicates(["dataset", "fine_tuning_pct", "strategy"])])
+
+
+def save(fig, stem: Path):
+    for ext in ("pdf", "png"):
+        fig.savefig(stem.with_suffix("." + ext), dpi=400, facecolor="white", bbox_inches="tight",
+                    pad_inches=0.02)
+    plt.close(fig)
+    print("Created:", stem.with_suffix(".pdf"), stem.with_suffix(".png"), sep="\n  ")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--summary", type=Path, default=Path("figures/kappa_rho_summary.csv"))
     ap.add_argument("--output-dir", type=Path, default=Path("figures"))
     ap.add_argument("--rows", nargs="*", default=["raw_hr", "/logistic_hr", "/har_entropy", "motion"],
-                    choices=list(ROW_LABELS), help="Strategies to show, one row each.")
-    ap.add_argument("--no-ce", action="store_true", help="Omit the 0%% CE baseline.")
+                    choices=list(ROW_LABELS), help="Map only: strategies to show, one row each.")
+    ap.add_argument("--no-ce", action="store_true", help="Map only: omit the 0%% CE baseline.")
+    ap.add_argument("--no-map", action="store_true", help="Skip the kappa-rho map (not used in the paper).")
     ap.add_argument("--fig-width", type=float, default=7.16,
                     help="Printed width in inches (default 7.16, IEEE figure*).")
+    ap.add_argument("--vmax", type=float, default=0.8,
+                    help="Heatmap colour limit for |rho| (default 0.8).")
     ap.add_argument("--xlim", type=float, default=1.3,
-                    help="Upper kappa limit (default 1.3); longer intervals end in an arrowhead.")
+                    help="Map only: upper kappa limit (default 1.3); longer intervals end in an arrowhead.")
     ap.add_argument("--ylim", type=float, default=None,
-                    help="Symmetric rho axis limit (default: just past the widest interval, at least 1).")
+                    help="Map only: symmetric rho limit (default: just past the widest interval, at least 1).")
     args = ap.parse_args(argv)
 
-    df = load_points(args.summary, args.rows, args.no_ce)
-    fig = make_figure(df, args.rows, args.fig_width, args.xlim, args.ylim)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    stem = args.output_dir / "information_alignment_map"
-    for ext in ("pdf", "png"):
-        fig.savefig(stem.with_suffix("." + ext), dpi=400, facecolor="white", bbox_inches="tight",
-                    pad_inches=0.02)
-    plt.close(fig)
-    print("Created:", stem.with_suffix(".pdf"), stem.with_suffix(".png"), sep="\n  ")
+    summary = load_summary(args.summary)
+    save(make_heatmap_figure(summary, args.fig_width, args.vmax), args.output_dir / "alignment_heatmap")
+    save(make_information_strip(summary, args.fig_width), args.output_dir / "information_by_score")
+    if not args.no_map:
+        df = load_points(args.summary, args.rows, args.no_ce)
+        save(make_map_figure(df, args.rows, args.fig_width, args.xlim, args.ylim),
+             args.output_dir / "information_alignment_map")
 
 
 if __name__ == "__main__":

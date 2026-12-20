@@ -64,7 +64,7 @@ U-HARnet/
 ├── linear_probe.py                 # HAR linear probe and cross-task alignment
 ├── plot_aurc_improvement_heatmap.py # Fig. 4: relative AURC improvement + significance markers
 ├── kappa_rho_analysis.py           # Theorem 1: information (kappa) / alignment (rho) estimation
-├── plot_information_alignment_map.py # kappa vs rho map
+├── plot_information_alignment_map.py # Fig. 5 alignment heatmap; kappa strip (Supp.); kappa-rho map
 ├── run_pipeline.sh                 # All datasets + figures + kappa/rho analysis
 ├── plot_r1_vs_f1.py               # Representation-quality vs HAR-performance figure
 ├── plot_r_auroc_transfer.py       # Legacy R-AUROC plot (older result schema)
@@ -557,7 +557,7 @@ python kappa_rho_analysis.py                          # all windows under downst
 python kappa_rho_analysis.py --thin 3 --output-dir figures/kappa_rho_thin3     # dependence check
 python kappa_rho_analysis.py --bins 10 --output-dir figures/kappa_rho_bins10   # binning sensitivity
 python kappa_rho_analysis.py --loss retrieval_loss --output-dir figures/kappa_rho_retrieval
-python plot_information_alignment_map.py              # figures/information_alignment_map.pdf
+python plot_information_alignment_map.py              # figures/alignment_heatmap.pdf (Fig. 5), information_by_score.pdf
 ```
 
 Estimation, per held-out subject and then averaged over subjects (as in Fig. 4):
@@ -587,8 +587,11 @@ nested within bins of `C` (3×3 per subject below 1,500 windows, 5×5 above):
 * `motion_beyond_entropy` — reference.
 
 Outputs (`figures/`): `kappa_rho_summary.csv` (one row per dataset × regime × head ×
-strategy, including `motion`), `conditional_information.csv`, and
-`information_alignment_map.{pdf,png}`. **Check:** in a run from fresh results,
+strategy, including `motion`), `conditional_information.csv`,
+`alignment_heatmap.{pdf,png}` (Fig. 5: alignment of every setting in the layout of
+Fig. 4), `information_by_score.{pdf,png}` (Supplementary: information of every
+setting by score) and `information_alignment_map.{pdf,png}` (kappa-rho map with
+intervals, not used in the paper). **Check:** in a run from fresh results,
 `100 * rel_delta` must reproduce Fig. 4; the script prints the maximum difference
 against `figures/aurc_relative_improvement_summary.csv` (≈ 0 expected).
 
