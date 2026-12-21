@@ -48,7 +48,7 @@ downstream_experiments.py next to each results_<dataset>.json (Holm families:
 fine-tuning regime x HR head, over the A/B/C/D/E strategies). Use
 --no-significance to omit them, --alpha to change the level.
 
-Motion-intensity reference rows (default on when available): a "Motion" row
+Motion-intensity reference rows (default on when available): a "Motion Baseline" row
 is added under "Raw HR" in each HR-head block, read from
 figures/kappa_rho_summary.csv (kappa_rho_analysis.py, computed from the
 per-window files with the same per-subject averaging). At 25%/100% the
@@ -111,7 +111,7 @@ MOTION = "motion"  # pseudo-suffix for the motion-intensity reference row
 
 RANKING_MODES = OrderedDict([
     ("", "Raw HR"),
-    (MOTION, "Motion"),
+    (MOTION, "Motion Baseline"),
     ("/logistic_hr", "Aligned HR"),
     ("/har_entropy", "HAR entropy"),
     ("/fusion", "Fusion"),
@@ -504,7 +504,7 @@ def make_heatmap(records: list[dict], row_layout: list[tuple], dataset_names: li
             ax.set_yticklabels(mode_ylabels, fontsize=8.8)
             # Method-family labels centered relative to their 4 variations.
             for head_label, center_y in head_blocks:
-                ax.text(-0.35, center_y, head_label,
+                ax.text(-0.425, center_y, head_label,
                         transform=ax.get_yaxis_transform(),
                         ha="right", va="center", fontsize=9.6)
         ax.tick_params(axis="x", length=0, pad=3)

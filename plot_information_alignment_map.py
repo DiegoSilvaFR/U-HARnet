@@ -13,7 +13,10 @@ three figures to --output-dir:
       that excludes 0. Because the relative improvement equals 100 * kappa * rho
       and kappa > 0 wherever information is detected, the colours of this heatmap
       follow those of Fig. 4 cell by cell. Settings without detected information
-      (rho undefined) are gray and marked "n.d.".
+      (rho undefined) are gray and marked "n.d.". The drawing style (canvas width,
+      cell size, gaps, fonts, dots, colour bar, footnote) is that of
+      plot_aurc_improvement_heatmap.py, so that both figures print alike when
+      they are included at the same width; keep the two in step.
 
   information_by_score.{pdf,png}
       Supplementary figure. Information kappa of every setting, one strip per
@@ -41,7 +44,9 @@ then does the legend show them.
 By Corollary 1, logistic alignment cannot change kappa: comparing the
 "Raw HR" and "Aligned HR" rows, points should move vertically only.
 
-All figures are drawn at their printed width (default 7.16 in).
+The strip and the map are drawn at their printed width (--fig-width, default
+7.16 in). The heatmap is drawn on the 13.5 in canvas of the AURC heatmap
+(--heatmap-width) and scaled down by LaTeX, like that figure.
 
 Usage (repository root):
     python plot_information_alignment_map.py
@@ -215,12 +220,18 @@ def make_map_figure(df, rows, fig_width=7.16, x_max=1.3, y_lim=None):
 # ----------------------------------------------------------------------------
 # Fig. 5: alignment heatmap in the layout of Fig. 4
 # ----------------------------------------------------------------------------
-HEAT_ROWS = [("raw_hr", "Raw HR"), ("motion", "Motion"),
+HEAT_ROWS = [("raw_hr", "Raw HR"), ("motion", "Motion Baseline"),
              ("/logistic_hr", "Aligned HR"), ("/har_entropy", "HAR entropy")]
 CE_ROWS = [("raw_hr", "Raw CE"), ("/logistic_hr", "Aligned CE")]
-HEAD_BLOCKS = [("gaussian", "Gaussian\nNLL"), ("student_t", "Student-t\nNLL"),
-               ("mc_dropout", "MC\nDropout"), ("CE", "CE\n(0% only)")]
-MISSING = "#e6e6e6"
+HEAD_BLOCKS = [("gaussian", "Gaussian NLL"), ("student_t", "Student-t NLL"),
+               ("mc_dropout", "MC Dropout"), ("CE", "CE (0% only)")]
+MISSING = "#E9E9E9"
+# Vertical layout of the AURC heatmap in inches (its 19-row, 8.85 in tall figure).
+# Fixed lengths, not figure fractions: this heatmap has fewer rows, and its cells,
+# margins and colour bar must still come out at the same size.
+ROW_IN, GROUP_GAP = 0.3228, 0.22                 # row height; gap between heads (in rows)
+TOP_IN, BOTTOM_IN = 0.646, 1.859                 # margins above and below the cells
+CBAR_Y_IN, CBAR_H_IN, NOTE_Y_IN = 0.699, 0.195, -0.106
 
 
 def _style():
@@ -246,73 +257,85 @@ def cell_value(df, head, strategy, depth, dataset):
     return None if hit.empty else hit.iloc[0]
 
 
-def make_heatmap_figure(df, fig_width=7.16, vmax=0.8):
-    _style()
+def make_heatmap_figure(df, fig_width=13.5, vmax=0.8):
+    """Alignment heatmap in the style of plot_aurc_improvement_heatmap.make_heatmap."""
+    plt.rcParams.update({"font.family": "serif",
+                         "font.serif": ["DejaVu Serif", "Times New Roman", "serif"],
+                         "mathtext.fontset": "dejavusans",
+                         "font.size": 9, "pdf.fonttype": 42, "ps.fonttype": 42})
     datasets = [d for d in DATASET_COLORS if d in set(df["dataset"])]
     heads = set(df["head"])
-    gap_x, gap_y, cell_h = 0.5, 0.35, 0.255          # gaps in cell units; row height in inches
+    n = len(datasets)
+
+    # Rows, with a true blank space between the HR-head blocks.
     rows, blocks, y = [], [], 0.0
-    for head, label in HEAD_BLOCKS:
+    for head, head_label in HEAD_BLOCKS:
         if head not in heads:
             continue
-        y0 = y
+        if rows:
+            y += GROUP_GAP
+        centers = []
         for strategy, row_label in (CE_ROWS if head == "CE" else HEAT_ROWS):
             rows.append((head, strategy, row_label, y))
+            centers.append(y)
             y += 1
-        blocks.append((label, (y0 + y) / 2))
-        y += gap_y
-    y_tot = y - gap_y
-    n = len(datasets)
-    x_tot = len(DEPTHS) * n + (len(DEPTHS) - 1) * gap_x
-    top_in, bottom_in, left_in = 0.3, 1.05, 1.5
-    fig_h = y_tot * cell_h + top_in + bottom_in
-    fig = plt.figure(figsize=(fig_width, fig_h))
-    ax = fig.add_axes([left_in / fig_width, bottom_in / fig_h,
-                       0.995 - left_in / fig_width, y_tot * cell_h / fig_h])
-    cmap = plt.get_cmap("RdBu")
+        blocks.append((head_label, float(np.mean(centers))))
+
+    cells_in = y * ROW_IN
+    fig_h = TOP_IN + cells_in + BOTTOM_IN
+    fig, axes = plt.subplots(1, len(DEPTHS), figsize=(fig_width, fig_h), sharey=True)
+    cmap = plt.get_cmap("RdBu")                  # negative red, positive blue
     norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
     undetected = False
-    for head, strategy, row_label, yy in rows:
-        for b, depth in enumerate(DEPTHS):
+    for b, (ax, depth) in enumerate(zip(axes, DEPTHS)):
+        ax.set_title(TITLES[depth], fontsize=11.5, fontweight="bold", pad=9)
+        for head, strategy, _, yc in rows:
             for j, dataset in enumerate(datasets):
-                x = b * (n + gap_x) + j
                 q = cell_value(df, head, strategy, depth, dataset)
-                if q is None or not q["detected"] or not np.isfinite(q["rho"]):
-                    text = "\u2013" if q is None else "n.d."
+                known = q is not None and q["detected"] and np.isfinite(q["rho"])
+                if known:
+                    rho = float(q["rho"])
+                    face, label = cmap(norm(rho)), f"{rho:+.2f}"
+                    color = "white" if abs(rho) >= vmax * 0.56 else "#222222"
+                else:
                     undetected |= q is not None
-                    ax.add_patch(Rectangle((x, yy), 1, 1, facecolor=MISSING, edgecolor="white", lw=1))
-                    ax.text(x + 0.5, yy + 0.5, text, ha="center", va="center", fontsize=SMALL,
-                            color="#8a8a8a")
-                    continue
-                rho = float(q["rho"])
-                ax.add_patch(Rectangle((x, yy), 1, 1, facecolor=cmap(norm(rho)), edgecolor="white", lw=1))
-                ink = "white" if abs(rho) > 0.45 else "#222222"
-                ax.text(x + 0.5, yy + 0.56, f"{rho:+.2f}".replace("-", "\u2212"), ha="center",
-                        va="center", fontsize=SMALL, color=ink)
-                if q["rho_lo"] > 0 or q["rho_hi"] < 0:
-                    ax.plot(x + 0.9, yy + 0.17, "o", ms=1.6, color=ink)
-        ax.text(-0.12, yy + 0.5, row_label, ha="right", va="center", fontsize=SMALL)
-    for label, yc in blocks:
-        ax.text(-2.05, yc, label, ha="right", va="center", fontsize=BASE, linespacing=1.1)
-    for b, depth in enumerate(DEPTHS):
-        x0 = b * (n + gap_x)
-        ax.text(x0 + n / 2, -0.3, TITLES[depth], ha="center", va="bottom", fontsize=BASE,
-                fontweight="bold")
-        for j, dataset in enumerate(datasets):
-            ax.text(x0 + j + 0.5, y_tot + 0.2, dataset, ha="right", va="top", rotation=30,
-                    rotation_mode="anchor", fontsize=SMALL)
-    ax.set_xlim(0, x_tot)
-    ax.set_ylim(y_tot + 0.05, -0.05)
-    ax.axis("off")
-    cax = fig.add_axes([0.36, 0.32 / fig_h, 0.45, 0.1 / fig_h])
+                    face, label, color = MISSING, "\u2013" if q is None else "n.d.", "#888888"
+                ax.add_patch(Rectangle((j - 0.5, yc - 0.5), 1, 1, facecolor=face,
+                                       edgecolor="white", linewidth=0.85))
+                ax.text(j, yc, label, ha="center", va="center", fontsize=7.7, color=color)
+                if known and (q["rho_lo"] > 0 or q["rho_hi"] < 0):
+                    # One style on every background: plain dark dot.
+                    ax.plot(j + 0.34, yc - 0.30, marker="o", markersize=3.2,
+                            markerfacecolor="#111111", markeredgewidth=0,
+                            linestyle="none", zorder=5)
+        ax.set_xlim(-0.5, n - 0.5)
+        ax.set_ylim(y - 0.5, -0.5)
+        ax.set_xticks(np.arange(n))
+        ax.set_xticklabels(datasets, fontsize=8.4, rotation=28, ha="right",
+                           rotation_mode="anchor")
+        ax.set_yticks([yc for *_, yc in rows])
+        if b == 0:
+            ax.set_yticklabels([row_label for _, _, row_label, _ in rows], fontsize=8.8)
+            for head_label, yc in blocks:
+                ax.text(-0.425, yc, head_label, transform=ax.get_yaxis_transform(),
+                        ha="right", va="center", fontsize=9.6)
+        ax.tick_params(axis="x", length=0, pad=3)
+        ax.tick_params(axis="y", length=0, pad=2, labelleft=(b == 0))
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+
+    fig.subplots_adjust(left=0.285, right=0.987, top=1 - TOP_IN / fig_h,
+                        bottom=BOTTOM_IN / fig_h, wspace=0.24)
+    cax = fig.add_axes((0.32, CBAR_Y_IN / fig_h, 0.56, CBAR_H_IN / fig_h))
     cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation="horizontal")
-    cb.set_ticks(np.linspace(-vmax, vmax, 5))
-    cb.ax.tick_params(labelsize=SMALL, length=2.5, width=0.6)
-    cb.outline.set_linewidth(0.6)
-    note = r"alignment $\hat\rho$ ($<0$: worse than random rejection)  $\cdot$  $\bullet$ 95% interval excludes 0"
+    cb.set_label(r"Alignment $\hat{\rho}$ (< 0: worse than random rejection)"
+                 "  \u00b7  higher is better", fontsize=9, labelpad=4)
+    cb.ax.tick_params(labelsize=8, length=3)
+    cb.outline.set_linewidth(0.5)
+    note = "\u25CF  95% subject-level bootstrap interval of $\\hat{\\rho}$ excludes 0"
     if undetected:
-        note += "  $\\cdot$  n.d.: no information detected"
-    cb.set_label(note, fontsize=SMALL)
+        note += "  \u00b7  n.d.: no information detected"
+    fig.text(0.5, NOTE_Y_IN / fig_h, note, fontsize=7.5, ha="center", color="#333333")
     return fig
 
 
@@ -367,10 +390,10 @@ def load_points_frame(df, rows):
                       df[zero_shared].drop_duplicates(["dataset", "fine_tuning_pct", "strategy"])])
 
 
-def save(fig, stem: Path):
+def save(fig, stem: Path, dpi=400, pad_inches=0.02):
     for ext in ("pdf", "png"):
-        fig.savefig(stem.with_suffix("." + ext), dpi=400, facecolor="white", bbox_inches="tight",
-                    pad_inches=0.02)
+        fig.savefig(stem.with_suffix("." + ext), dpi=dpi, facecolor="white", bbox_inches="tight",
+                    pad_inches=pad_inches)
     plt.close(fig)
     print("Created:", stem.with_suffix(".pdf"), stem.with_suffix(".png"), sep="\n  ")
 
@@ -385,7 +408,9 @@ def main(argv=None):
     ap.add_argument("--no-ce", action="store_true", help="Map only: omit the 0%% CE baseline.")
     ap.add_argument("--no-map", action="store_true", help="Skip the kappa-rho map (not used in the paper).")
     ap.add_argument("--fig-width", type=float, default=7.16,
-                    help="Printed width in inches (default 7.16, IEEE figure*).")
+                    help="Strip and map: printed width in inches (default 7.16, IEEE figure*).")
+    ap.add_argument("--heatmap-width", type=float, default=13.5,
+                    help="Heatmap: canvas width in inches (default 13.5, as in the AURC heatmap).")
     ap.add_argument("--vmax", type=float, default=0.8,
                     help="Heatmap colour limit for |rho| (default 0.8).")
     ap.add_argument("--xlim", type=float, default=1.3,
@@ -396,7 +421,8 @@ def main(argv=None):
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     summary = load_summary(args.summary)
-    save(make_heatmap_figure(summary, args.fig_width, args.vmax), args.output_dir / "alignment_heatmap")
+    save(make_heatmap_figure(summary, args.heatmap_width, args.vmax),
+         args.output_dir / "alignment_heatmap", dpi=360, pad_inches=0.06)
     save(make_information_strip(summary, args.fig_width), args.output_dir / "information_by_score")
     if not args.no_map:
         df = load_points(args.summary, args.rows, args.no_ce)

@@ -412,7 +412,7 @@ five subjects, no PAMAP2 cell can reach significance (minimum one-sided exact
 Wilcoxon p = 1/32).
 
 **Motion rows.** When `figures/kappa_rho_summary.csv` exists (written by
-`kappa_rho_analysis.py`, see section 4), a "Motion" row is added under "Raw HR" in
+`kappa_rho_analysis.py`, see section 4), a "Motion Baseline" row is added under "Raw HR" in
 every HR-head block: the relative AURC improvement of the motion-intensity score,
 with the same per-subject averaging. At 25%/100% the classifier differs per head, so
 the values differ per block; at 0% they are identical. Their dots use a one-sided
