@@ -14,11 +14,11 @@ head (Gaussian, Student-t, MC Dropout) and ranking strategy:
   - Raw HR            {head}
   - Aligned HR        {head}/logistic_hr
   - HAR entropy       {head}/har_entropy
-  - Fusion            {head}/fusion
+  - HR+Entropy        {head}/fusion
 
 CE is a 0%-only baseline and is included by default (N/A elsewhere).
 Use --no-ce to omit it.
-An optional extra 'Aligned HAR' ablation is available via --include-har-alignment.
+An optional extra 'Aligned entropy' ablation is available via --include-har-alignment.
 
 IMPORTANT: Average the within-subject percentage improvements, NOT
 100*(mean R_all - mean AURC)/mean R_all (the two are generally different).
@@ -55,7 +55,7 @@ per-window files with the same per-subject averaging). At 25%/100% the
 classifier differs per head, so the motion values differ per block; at 0%
 they are identical. Their dots come from a one-sided Wilcoxon test with Holm
 correction over all distinct motion tests of a dataset (up to 7). When that CSV also
-holds the A-E strategies, its values are compared with the JSON-derived cells
+holds the other strategies, its values are compared with the JSON-derived cells
 as a consistency check. Use --no-motion to omit the rows.
 
 Outputs: aurc_relative_improvement_heatmap.png / .pdf
@@ -114,7 +114,7 @@ RANKING_MODES = OrderedDict([
     (MOTION, "Motion Baseline"),
     ("/logistic_hr", "Aligned HR"),
     ("/har_entropy", "HAR entropy"),
-    ("/fusion", "Fusion"),
+    ("/fusion", "HR+Entropy"),
 ])
 
 DEPTHS = (0, 25, 100)
@@ -310,14 +310,15 @@ def load_results(paths: list[Path], include_ce: bool, include_har_alignment: boo
         modes.pop(MOTION)
     if include_har_alignment:
         # This is an ablation, frequently redundant with HAR entropy.
-        modes["/logistic_har_entropy"] = "Aligned HAR"
+        modes["/logistic_har_entropy"] = "Aligned entropy"
 
-    # CE uses CE-specific labels for the raw and aligned uncertainty rows.
+    # CE uses CE-specific labels for the raw, aligned and fused uncertainty rows.
     # Keep the original strategy suffixes so data lookup remains unchanged.
     rows = [
         (head, head_label, suffix,
          ("Raw CE" if suffix == "" else
-          "Aligned CE" if suffix == "/logistic_hr" else mode_label)
+          "Aligned CE" if suffix == "/logistic_hr" else
+          "CE+Entropy" if suffix == "/fusion" else mode_label)
          if head == "CE" else mode_label)
         for head, head_label in heads.items()
         for suffix, mode_label in modes.items()

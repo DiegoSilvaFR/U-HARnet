@@ -61,7 +61,7 @@ echo "=== Fig. 5: alignment heatmap (+ information strip and kappa-rho map)"
 "$PYTHON" plot_information_alignment_map.py \
   --summary figures/kappa_rho_summary.csv --output-dir figures
 
-echo "=== Motion controls of Eq. (28): F, G, H and their contrasts"
+echo "=== Motion controls (Aligned motion, Motion+Entropy, HR+Motion+Entropy) and their contrasts"
 "$PYTHON" plot_motion_controls_heatmap.py --output-dir figures
 
 echo "=== Retrieval AURC heatmap with the motion baseline (Supplementary)"

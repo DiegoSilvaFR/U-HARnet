@@ -11,30 +11,43 @@ coverage level; its shaded band is +/-1 sample SD BETWEEN subjects.
 No subject windows are pooled before rejection/ranking. No new training,
 validation-based decisions, or downstream experiments are performed.
 
-Requires the existing benchmark_upstream_heads.py and
-benchmark_upstream_finetuned.py helper modules and upstream checkpoints.
+Motion baseline: the same windows are also rejected by decreasing motion
+intensity (SD of the acceleration magnitude, the score used downstream). The
+motion score does not depend on the head, but the risk does: it is the MSE of
+that head's own predictions. There is therefore one motion curve PER HEAD, and
+it meets the head's HR-uncertainty curve at 100% coverage by construction.
+
+Requires the existing benchmark_upstream_heads.py,
+benchmark_upstream_finetuned.py and downstream_experiments.py modules, the
+upstream checkpoints and the held-out windows in TEST_DIR.
 
 Example:
-    python upstream_hr_risk_coverage.py --regimes 0,25,100
-    python upstream_hr_risk_coverage.py --resume
+    python upstream_hr.py --regimes 0,25,100
+    python upstream_hr.py --resume
 """
 import argparse
 import gc
+import inspect
 import json
 from pathlib import Path
 
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import numpy as np
 import pandas as pd
 import torch
 
 from benchmark_upstream_heads import benchmark_heads, risk_coverage_curve_regression
-from benchmark_upstream_finetuned import make_upstream_results
+from benchmark_upstream_finetuned import make_upstream_results, take_id
+from downstream_experiments import window_motion_intensity
 
 
+# Held-out upstream HR windows, as read by the two benchmark helpers.
+TEST_DIR = 'ssl_wearables/data/ssl/ssl_ai4wellness/data/test/'
 HEAD_TYPES = ('gaussian', 'student_t', 'mc_dropout')
+SCORES = ('hr_uncertainty', 'motion')  # Rejection scores; higher = rejected first.
 OUTPUT_SIZE = {'mc_dropout': 1, 'gaussian': 2, 'student_t': 3}
 CHECKPOINTS = {
     25: {
@@ -107,6 +120,23 @@ def require_users(df):
     raise ValueError('Expected a user_id/subject_id/subject/user column.')
 
 
+def load_upstream_motion():
+    """Motion intensity of every held-out window: {user_id: (motion, raw_hr)}.
+
+    Users and windows come from the same files, in the same order, as in
+    benchmark_heads() and make_upstream_results(). Raw HR is kept only so that
+    evaluate_one() can verify that the rows are aligned.
+    """
+    file_list = pd.read_csv(TEST_DIR + 'file_list.csv').file_list
+    motion = {}
+    for path in file_list.apply(take_id).unique():
+        user = path.replace(TEST_DIR + 'user_', '').replace('.npz', '')
+        with np.load(path) as data:
+            motion[user] = (window_motion_intensity(data['X']),
+                            np.asarray(data['hr'], dtype=float))
+    return motion
+
+
 def score_risk(y, predictions, uncertainty, original):
     """Preserve the supplied regression risk--coverage implementation.
 
@@ -145,8 +175,12 @@ def score_risk(y, predictions, uncertainty, original):
     })
 
 
-def evaluate_one(df, method, regime):
-    """Compute full-held-out-test risk--coverage SEPARATELY per test subject."""
+def evaluate_one(df, method, regime, motion):
+    """Compute full-held-out-test risk--coverage SEPARATELY per test subject.
+
+    Each subject's windows are ranked twice, by the head's HR uncertainty and
+    by motion intensity. Both rankings are scored on the SAME predictions.
+    """
     cols = ({'y': 'y', 'pred': 'mu', 'uncertainty': 'var', 'original': 'raw_hr'}
             if regime == 0 else
             {'y': 'y', 'pred': 'predicted_hr',
@@ -167,25 +201,34 @@ def evaluate_one(df, method, regime):
         if len(indices) < 10:
             raise ValueError('User {} has only {} HR windows (need >=10).'.format(
                 user, len(indices)))
-        curve = score_risk(*(numeric[key][indices] for key in
-                             ('y', 'pred', 'uncertainty', 'original')))
-        for row in curve.itertuples(index=False):
-            rows.append({
-                'finetuning': regime,
-                'method': method,
-                'user_id': str(user),
-                'coverage_pct': row.coverage_pct,
-                'actual_coverage_pct': row.actual_coverage_pct,
-                'mse': row.mse,
-                'n_windows': len(indices),
-            })
+        y, pred, uncertainty, original = (
+            numeric[key][indices] for key in ('y', 'pred', 'uncertainty', 'original'))
+        user_motion, motion_hr = motion[str(user)]
+        if not np.array_equal(motion_hr, original):
+            raise ValueError('{}%/{}: motion and HR windows of user {} are not '
+                             'aligned.'.format(regime, method, user))
+        if not np.isfinite(user_motion).all():
+            raise ValueError('User {} has nonfinite motion intensity.'.format(user))
+        for score, values in zip(SCORES, (uncertainty, user_motion)):
+            curve = score_risk(y, pred, values, original)
+            for row in curve.itertuples(index=False):
+                rows.append({
+                    'finetuning': regime,
+                    'method': method,
+                    'score': score,
+                    'user_id': str(user),
+                    'coverage_pct': row.coverage_pct,
+                    'actual_coverage_pct': row.actual_coverage_pct,
+                    'mse': row.mse,
+                    'n_windows': len(indices),
+                })
     return pd.DataFrame(rows)
 
 
 def aggregate_curves(per_user):
     """Mean and between-subject sample SD; NO pooled-window statistics."""
     return per_user.groupby(
-        ['finetuning', 'method', 'coverage_pct'], as_index=False, sort=True
+        ['finetuning', 'method', 'score', 'coverage_pct'], as_index=False, sort=True
     ).agg(
         mse_mean=('mse', 'mean'),
         mse_sd=('mse', lambda v: v.std(ddof=1)),
@@ -195,9 +238,12 @@ def aggregate_curves(per_user):
 
 
 def plot_risk_coverage(summary, output_dir, regimes):
-    """ONE line plot, panels for fine-tuning, HR heads colored consistently."""
-    fig, axes = plt.subplots(1, len(regimes), figsize=(4.8 * len(regimes), 4.35),
-                             sharey=True, squeeze=False)
+    """ONE line plot, panels for fine-tuning, HR heads colored consistently.
+
+    Solid lines: windows ranked by the head's HR uncertainty (+/-1 SD band).
+    Dashed lines: the same head's MSE with windows ranked by motion intensity;
+    their SD is in risk_coverage_mean_sd.csv and is not drawn, for legibility.
+    """
     colors = {
         'gaussian': '#2878B5',
         'student_t': '#CC6F38',
@@ -208,36 +254,61 @@ def plot_risk_coverage(summary, output_dir, regimes):
         'student_t': 'Student-t',
         'mc_dropout': 'MC Dropout',
     }
-    for ax, regime in zip(axes[0], regimes):
-        sub = summary[summary['finetuning'] == regime]
-        for head in HEAD_TYPES:
-            curve = sub[sub['method'] == head].sort_values(
-                'coverage_pct', ascending=False)
-            if curve.empty:
-                continue
-            x = curve['coverage_pct'].to_numpy(dtype=float)
-            mean = curve['mse_mean'].to_numpy(dtype=float)
-            sd = curve['mse_sd'].fillna(0).to_numpy(dtype=float)
-            ax.plot(x, mean, color=colors[head], marker='o', markersize=3.5,
-                    linewidth=1.8, label=labels[head])
-            ax.fill_between(x, mean - sd, mean + sd,
-                            color=colors[head], alpha=0.13, linewidth=0)
-        ax.set_title('{}% fine-tuning'.format(regime))
-        ax.set_xlim(100, 10)
-        ax.set_xticks([100, 80, 60, 40, 20, 10])
-        ax.set_xlabel('Coverage (%)')
-        ax.grid(alpha=0.22)
+    styles = {
+        'hr_uncertainty': dict(linestyle='-', marker='o', markersize=2.6, linewidth=1.2),
+        'motion': dict(linestyle=(0, (3.2, 1.6)), marker='D', markersize=2.6,
+                       linewidth=1.0, markerfacecolor='white', markeredgewidth=0.7),
+    }
+    score_labels = {
+        'hr_uncertainty': 'Ranked by HR uncertainty',
+        'motion': 'Ranked by motion baseline',
+    }
+    # Three panels put the legend on one row; fewer panels need three rows.
+    n = len(regimes)
+    legend_cols, legend_in = (5, 0.24) if n == 3 else (2, 0.58)
+    width, height = max(2.25 * n + 0.35, 3.5), 2.5 + legend_in
+    # Drawn at the printed width (two-column IEEE page), so font sizes are real.
+    with plt.rc_context({'font.size': 8, 'axes.titlesize': 8.5, 'axes.labelsize': 8,
+                         'xtick.labelsize': 7, 'ytick.labelsize': 7,
+                         'legend.fontsize': 8, 'axes.linewidth': 0.6,
+                         'xtick.major.width': 0.6, 'ytick.major.width': 0.6,
+                         'pdf.fonttype': 42, 'ps.fonttype': 42}):
+        fig, axes = plt.subplots(1, n, figsize=(width, height),
+                                 sharey=True, squeeze=False)
+        for ax, regime in zip(axes[0], regimes):
+            sub = summary[summary['finetuning'] == regime]
+            for score in SCORES:
+                for head in HEAD_TYPES:
+                    curve = sub[(sub['method'] == head) & (sub['score'] == score)
+                                ].sort_values('coverage_pct', ascending=False)
+                    if curve.empty:
+                        continue
+                    x = curve['coverage_pct'].to_numpy(dtype=float)
+                    mean = curve['mse_mean'].to_numpy(dtype=float)
+                    ax.plot(x, mean, color=colors[head], **styles[score])
+                    if score == 'hr_uncertainty':
+                        sd = curve['mse_sd'].fillna(0).to_numpy(dtype=float)
+                        ax.fill_between(x, mean - sd, mean + sd, color=colors[head],
+                                        alpha=0.13, linewidth=0)
+            ax.set_title('{}% fine-tuning'.format(regime))
+            ax.set_xlim(100, 10)
+            ax.set_xticks([100, 80, 60, 40, 20, 10])
+            ax.set_xlabel('Coverage (%)')
+            ax.grid(alpha=0.22, linewidth=0.5)
+        axes[0, 0].set_ylabel('MSE')
 
-    axes[0, 0].set_ylabel('MSE')
+        # Color identifies the head; line style identifies the ranking score.
+        handles = [Line2D([], [], color=colors[h], linewidth=2.4, label=labels[h])
+                   for h in HEAD_TYPES]
+        handles += [Line2D([], [], color='#444444', label=score_labels[k], **styles[k])
+                    for k in SCORES]
+        fig.legend(handles=handles, loc='upper center', ncol=legend_cols, frameon=False,
+                   columnspacing=1.3, handlelength=2.4, handletextpad=0.5)
+        fig.tight_layout(rect=[0, 0, 1, 1 - legend_in / height], w_pad=1.0)
 
-    handles, texts = axes[0, 0].get_legend_handles_labels()
-    if handles:
-        fig.legend(handles, texts, loc='upper center', ncol=3, frameon=False)
-    fig.tight_layout(rect=[0, 0, 1, 0.91])
-    
-    fig.savefig(output_dir / 'risk_coverage.png', dpi=220)
-    fig.savefig(output_dir / 'risk_coverage.pdf')
-    plt.close(fig)
+        fig.savefig(output_dir / 'risk_coverage.png', dpi=450)
+        fig.savefig(output_dir / 'risk_coverage.pdf')
+        plt.close(fig)
 
 
 def build_parser():
@@ -273,7 +344,7 @@ def main(argv=None):
         'model_root': args.model_root,
         'regimes': regimes,
         'inference_batch_size': args.inference_batch_size,
-        'aggregation': 'per_user_risk_coverage_v1',
+        'aggregation': 'per_user_risk_coverage_v2_motion',
     }
 
     curves = pd.DataFrame()
@@ -298,8 +369,8 @@ def main(argv=None):
             return False
         rows = curves[(curves.finetuning == regime) & (curves.method == head)]
         n_users = rows.user_id.nunique()
-        return (n_users >= 2 and len(rows) == 10 * n_users and
-                rows.groupby('user_id').coverage_pct.nunique().eq(10).all())
+        return (n_users >= 2 and len(rows) == 10 * len(SCORES) * n_users and
+                rows.groupby(['user_id', 'score']).coverage_pct.nunique().eq(10).all())
 
     def save_result(frame, regime, head):
         nonlocal curves
@@ -317,17 +388,25 @@ def main(argv=None):
         print('  Saved {}%/{} ({} users)'.format(
             regime, head, frame.user_id.nunique()), flush=True)
 
+    motion = None
+    if not all(is_done(regime, head) for regime in regimes for head in HEAD_TYPES):
+        print('Computing motion intensity of the held-out windows...', flush=True)
+        motion = load_upstream_motion()
+
     if 0 in regimes and not all(is_done(0, head) for head in HEAD_TYPES):
         print('Evaluating 0% upstream held-out HR windows...', flush=True)
         zero = benchmark_heads()  # No embeddings or additional kNN inference.
         for head, frame in zero_head_frames(zero):
             if not is_done(0, head):
-                save_result(evaluate_one(frame, head, 0), 0, head)
+                save_result(evaluate_one(frame, head, 0, motion), 0, head)
         del zero
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
+    # The --inference-batch-size option applies only if the helper supports it.
+    batch = ({'batch_size': args.inference_batch_size} if 'batch_size' in
+             inspect.signature(make_upstream_results).parameters else {})
     for regime in (25, 100):
         if regime not in regimes:
             continue
@@ -337,9 +416,8 @@ def main(argv=None):
                 continue
             checkpoint = str(Path(args.model_root) / CHECKPOINTS[regime][head])
             print('Evaluating {}%/{}: {}'.format(regime, head, checkpoint), flush=True)
-            frame = make_upstream_results(
-                OUTPUT_SIZE[head], checkpoint, batch_size=args.inference_batch_size)
-            save_result(evaluate_one(frame, head, regime), regime, head)
+            frame = make_upstream_results(OUTPUT_SIZE[head], checkpoint, **batch)
+            save_result(evaluate_one(frame, head, regime, motion), regime, head)
             del frame
             gc.collect()
             if torch.cuda.is_available():

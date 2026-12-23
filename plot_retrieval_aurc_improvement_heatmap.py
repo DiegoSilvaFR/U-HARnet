@@ -418,10 +418,10 @@ def plot(records: list[dict], args) -> None:
             if args.no_motion:
                 ax.set_yticklabels([HEADS[h] for h in heads], fontsize=9.6)
             else:
-                labels = {"raw_ce": "Raw CE", "raw_hr": "Raw HR", "motion": "Motion"}
+                labels = {"raw_ce": "Raw CE", "raw_hr": "Raw HR", "motion": "Motion Baseline"}
                 ax.set_yticklabels([labels[s] for _, s in rows], fontsize=8.8)
                 for name, center in blocks:
-                    ax.text(-0.32, center, name, ha="right", va="center", fontsize=9.6,
+                    ax.text(-0.42, center, name, ha="right", va="center", fontsize=9.6,
                             transform=ax.get_yaxis_transform())
         ax.tick_params(axis="x", length=0, pad=3)
         ax.tick_params(axis="y", length=0, pad=6, labelleft=panel == 0)

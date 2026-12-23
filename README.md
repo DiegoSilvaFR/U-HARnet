@@ -204,9 +204,9 @@ The current subject-ID mapping is inside `get_df_ids()` in `downstream_experimen
 
 The upstream evaluation measures whether sorting windows by estimated HR uncertainty and **retaining the lowest-uncertainty windows** reduces HR-regression mean squared error. For each **held-out subject**, it evaluates 100%, 90%, ..., 10% coverage. Plots report the unweighted **mean across subjects** and a band of ±1 between-subject sample standard deviation. The test subjects are not pooled before ranking.
 
-### Run
+Each head's predictions are also ranked by the **motion baseline** (SD of the acceleration magnitude, `window_motion_intensity`, the score used downstream), giving one dashed curve per head. Both curves of a head use the same errors, so they coincide at 100% coverage by construction and differ only in which windows are rejected.
 
-Before running the 25% and 100% regimes, apply the one-line compatibility fix described in [Known issues](#known-issues-and-reproducibility-notes).
+### Run
 
 ```bash
 # All three regimes
@@ -229,8 +229,8 @@ Outputs in `upstream_hr_risk_coverage/`:
 
 | File | Contents |
 | --- | --- |
-| `risk_coverage_per_user.csv` | MSE for each subject, head, regime and coverage |
-| `risk_coverage_mean_sd.csv` | Across-subject mean/SD per head, regime and coverage |
+| `risk_coverage_per_user.csv` | MSE for each subject, head, regime, ranking score (`hr_uncertainty` or `motion`) and coverage |
+| `risk_coverage_mean_sd.csv` | Across-subject mean/SD per head, regime, ranking score and coverage |
 | `risk_coverage.png` / `.pdf` | Three-panel (or selected-regime) HR risk–coverage figure |
 | `config.json` | Evaluation settings used for resume/checkpoint bookkeeping |
 
@@ -314,20 +314,22 @@ python downstream_experiments.py \
 
 For each upstream uncertainty source, the linear probe evaluates five risk-ranking scores, plus three motion-intensity controls:
 
-| ID | Score | Meaning |
-| --- | --- | --- |
-| **A** | Raw HR uncertainty | Use upstream uncertainty directly; no error calibration |
-| **B** | Logistic(HR uncertainty) | Learn how HR uncertainty relates to HAR error on training subjects |
-| **C** | HAR predictive entropy | Uncertainty from the downstream classifier alone |
-| **D** | Logistic(HR uncertainty, HAR entropy) | Fuse both uncertainty signals |
-| **E** | Logistic(HAR entropy) | Calibrated HAR-only baseline; controls for the logistic alignment step |
-| **F** | Logistic(motion) | Aligned motion intensity; label-using counterpart of B |
-| **G** | Logistic(motion, HAR entropy) | Motion intensity as the complement of entropy; counterpart of D |
-| **H** | Logistic(HR uncertainty, motion, HAR entropy) | HR uncertainty added to motion and entropy |
+| Strategy | Score | Meaning | Internal ID |
+| --- | --- | --- | --- |
+| **Raw HR** | HR uncertainty | Use upstream uncertainty directly; no error calibration | A |
+| **Aligned HR** | Logistic(HR uncertainty) | Learn how HR uncertainty relates to HAR error on training subjects | B |
+| **HAR entropy** | HAR predictive entropy | Uncertainty from the downstream classifier alone | C |
+| **HR+Entropy** | Logistic(HR uncertainty, HAR entropy) | Fuse both uncertainty signals | D |
+| **Aligned entropy** | Logistic(HAR entropy) | Calibrated HAR-only baseline; controls for the logistic alignment step | E |
+| **Aligned motion** | Logistic(motion) | Aligned motion intensity; label-using counterpart of Aligned HR | F |
+| **Motion+Entropy** | Logistic(motion, HAR entropy) | Motion intensity as the complement of entropy; counterpart of HR+Entropy | G |
+| **HR+Motion+Entropy** | Logistic(HR uncertainty, motion, HAR entropy) | HR uncertainty added to motion and entropy | H |
 
-The principal fusion contrast is **D vs E** (does HR uncertainty add information beyond HAR entropy after comparable alignment?). **B vs A** isolates the value of aligning the upstream score. The outer test subject is excluded from training the HAR probe, the normalization used by logistic calibration, and the error-alignment models.
+The paper, the figures and this README use the strategy names. The internal IDs survive only in the evaluator (`linear_probe.py`, `downstream_experiments.py`) and in the files it writes, e.g. `D_vs_E` in the `contrast` column of `alignment_pairwise_holm_<dataset>.csv` is HR+Entropy vs. Aligned entropy.
 
-F, G and H are fitted on the same inner out-of-fold errors and entropies as B, D and E, so they leave the probes and the A-E scores unchanged. Their predefined contrasts are **G vs E** (motion beyond entropy), **D vs G** (HR vs motion as the complement of entropy), **H vs G** (HR beyond motion and entropy) and **B vs F** (aligned HR vs aligned motion). In the statistics CSVs they form separate Holm families (`family = motion_control` in `alignment_pairwise_holm_<dataset>.csv` and `aurc_vs_random_<dataset>.csv`), and they are left out of the Friedman/post-hoc tests, so the A-E corrections are the same as without them. In the JSON they appear as `<head>/logistic_motion` (F), `<head>/motion_fusion` (G) and `<head>/full_fusion` (H); F and G do not depend on the head and, like C and E, are repeated under each head.
+The principal fusion contrast is **HR+Entropy vs. Aligned entropy** (does HR uncertainty add information beyond HAR entropy after comparable alignment?). **Aligned HR vs. Raw HR** isolates the value of aligning the upstream score. The outer test subject is excluded from training the HAR probe, the normalization used by logistic calibration, and the error-alignment models.
+
+The motion controls (Aligned motion, Motion+Entropy and HR+Motion+Entropy) are fitted on the same inner out-of-fold errors and entropies as the other aligned and fused scores, so they leave the probes and the other five scores unchanged. Their predefined contrasts are **Motion+Entropy vs. Aligned entropy** (motion beyond entropy), **HR+Entropy vs. Motion+Entropy** (HR vs motion as the complement of entropy), **HR+Motion+Entropy vs. Motion+Entropy** (HR beyond motion and entropy) and **Aligned HR vs. Aligned motion**. In the statistics CSVs they form separate Holm families (`family = motion_control` in `alignment_pairwise_holm_<dataset>.csv` and `aurc_vs_random_<dataset>.csv`), and they are left out of the Friedman/post-hoc tests, so the corrections of the other five scores are the same as without them. In the JSON they appear as `<head>/logistic_motion` (Aligned motion), `<head>/motion_fusion` (Motion+Entropy) and `<head>/full_fusion` (HR+Motion+Entropy); the first two do not depend on the head and, like HAR entropy and Aligned entropy, are repeated under each head.
 
 ### Re-analyze results without rerunning inference
 
@@ -370,14 +372,14 @@ The **per-window files** contain one row per held-out window of the LOSO linear
 probe: `subject`, `window` (position in the subject's recording), `y_true`,
 `y_pred`, `loss` (0/1 HAR error), `retrieval_loss` (0/1 nearest-neighbour error),
 `motion` (motion-intensity baseline: SD of the acceleration magnitude over the
-window, in g), `har_entropy` (C), `logistic_har_entropy` (E) and, per HR source,
-`<head>` (A), `<head>/logistic_hr` (B) and `<head>/fusion` (D), and the motion controls
-`logistic_motion` (F), `motion_fusion` (G) and `<head>/full_fusion` (H). They are exactly
+window, in g), `har_entropy` (HAR entropy), `logistic_har_entropy` (Aligned entropy) and, per HR source,
+`<head>` (Raw HR), `<head>/logistic_hr` (Aligned HR) and `<head>/fusion` (HR+Entropy), and the motion controls
+`logistic_motion` (Aligned motion), `motion_fusion` (Motion+Entropy) and `<head>/full_fusion` (HR+Motion+Entropy). They are exactly
 the scores behind the AURC values in the JSON, so the subject-level AURC can be
 recomputed from them (verified to machine precision). If `pyarrow` is not
 installed they are written as `.csv.gz`. Use `--no-save-windows` to skip them.
 Raw motion intensity is analysed from these files (kappa_rho_analysis.py and the
-retrieval heatmap); its logistic controls F-H are in the JSON and the CSVs.
+retrieval heatmap); its logistic controls are in the JSON and the CSVs.
 
 ### Motion controls and retrieval heatmaps (Supplementary)
 
@@ -387,10 +389,10 @@ python plot_retrieval_aurc_improvement_heatmap.py --windows downstream_results \
   --output-dir figures --verify --require-motion
 ```
 
-`plot_motion_controls_heatmap.py` draws the four motion contrasts (G-E, D-G, H-G,
-B-F) as mean paired differences in relative AURC improvement (percentage points),
+`plot_motion_controls_heatmap.py` draws the four motion contrasts listed above
+as mean paired differences in relative AURC improvement (percentage points),
 with dots for Holm-significant two-sided Wilcoxon tests, and writes
-`motion_controls_summary.csv` and `motion_controls_vs_random.csv` (F, G, H against
+`motion_controls_summary.csv` and `motion_controls_vs_random.csv` (motion controls against
 random rejection). It prints, for each contrast, how many settings favour the first
 strategy and how many are significant. The retrieval heatmap adds a motion row under
 each HR head, computed from the per-window `retrieval_loss` and `motion` columns.
@@ -405,7 +407,7 @@ python plot_aurc_improvement_heatmap.py --output-dir figures
 A dot in the upper-right corner of a cell marks an improvement over random
 rejection that is significant after Holm correction (one-sided paired Wilcoxon,
 AURC < `R_all`, `p_Holm < 0.05`), read from `aurc_vs_random_<dataset>.csv` next to
-each results JSON (Holm families: regime × HR head, over A–E). The values are
+each results JSON (Holm families: regime × HR head, over the five scores without motion). The values are
 unchanged. `--no-significance` removes the dots; `--alpha` changes the level. The
 summary CSV gains `p_holm_vs_random` and `significant_vs_random` columns. With
 five subjects, no PAMAP2 cell can reach significance (minimum one-sided exact
@@ -588,8 +590,8 @@ nested within bins of `C` (3×3 per subject below 1,500 windows, 5×5 above):
 
 Outputs (`figures/`): `kappa_rho_summary.csv` (one row per dataset × regime × head ×
 strategy, including `motion`), `conditional_information.csv`,
-`alignment_heatmap.{pdf,png}` (Fig. 5: alignment of every setting in the layout of
-Fig. 4), `information_by_score.{pdf,png}` (Supplementary: information of every
+`alignment_heatmap.{pdf,png}` (Fig. 5: alignment of every setting, in percent, in the
+layout of Fig. 4), `information_by_score.{pdf,png}` (Supplementary: information of every
 setting by score) and `information_alignment_map.{pdf,png}` (kappa-rho map with
 intervals, not used in the paper). **Check:** in a run from fresh results,
 `100 * rel_delta` must reproduce Fig. 4; the script prints the maximum difference
@@ -613,8 +615,8 @@ The statistical exports use subjects as paired units, rather than treating thous
 
 ### Practical interpretation of cross-task uncertainty
 
-- **A vs B:** Does learning the relationship between upstream HR uncertainty and HAR errors improve risk ordering?
-- **D vs E:** Does upstream HR uncertainty contain information complementary to the downstream classifier's entropy?
+- **Raw HR vs. Aligned HR:** Does learning the relationship between upstream HR uncertainty and HAR errors improve risk ordering?
+- **HR+Entropy vs. Aligned entropy:** Does upstream HR uncertainty contain information complementary to the downstream classifier's entropy?
 - **AURC vs `R_all`:** Does an uncertainty-based selection rule outperform random selection at the subject level?
 - **Macro-R@1 vs Macro-F1:** How do changes in the learned representation relate to changes in downstream predictive performance?
 
@@ -624,20 +626,7 @@ Better upstream HR regression, better representation retrieval, and better downs
 
 The observations below reflect the repository source inspected on **2026-11-02**. They are included so that commands in this README are not mistaken for a guarantee that a fresh checkout will run without study-specific files or small compatibility edits.
 
-1. **Upstream 25%/100% argument mismatch.** In `upstream_hr.py`, `make_upstream_results(...)` is called with `batch_size=args.inference_batch_size`, but `benchmark_upstream_finetuned.py` currently defines `make_upstream_results(output_size, encoder_path)` **without a `batch_size` parameter**. For the smallest compatibility fix, replace:
-
-   ```python
-   frame = make_upstream_results(
-       OUTPUT_SIZE[head], checkpoint, batch_size=args.inference_batch_size)
-   ```
-
-   with:
-
-   ```python
-   frame = make_upstream_results(OUTPUT_SIZE[head], checkpoint)
-   ```
-
-   This enables the current helper signature, **but the CLI `--inference-batch-size` then does not actually bound fine-tuned inference memory**. To use that flag as intended, extend the helper to process each subject's windows in batches.
+1. **`--inference-batch-size` has no effect with the current helper.** `make_upstream_results(output_size, encoder_path)` in `benchmark_upstream_finetuned.py` has no `batch_size` parameter and loads a full subject's windows at once. `upstream_hr.py` passes the option only if the helper accepts it, so no edit is needed to run the 25% and 100% regimes. To bound inference memory, extend the helper to process each subject's windows in batches.
 
 2. **Retrieval plot metric-name mismatch.** Current `downstream_experiments.py` saves per-subject retrieval as **`Macro-R@1`**, while `plot_r1_vs_f1.py` reads **`R@1`**. In `plot_r1_vs_f1.py`, change the `_stats(...)` call inside `extract_summary()` from:
 

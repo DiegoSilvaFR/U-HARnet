@@ -9,10 +9,11 @@ three figures to --output-dir:
       columns as the AURC heatmap of Fig. 4 (plot_aurc_improvement_heatmap.py):
       head blocks (Gaussian, Student-t, MC Dropout, CE), score rows (raw HR,
       motion, aligned HR, HAR entropy), regime blocks and datasets. The value is
-      printed in each cell; a dot marks a 95% subject-bootstrap interval of rho
-      that excludes 0. Because the relative improvement equals 100 * kappa * rho
-      and kappa > 0 wherever information is detected, the colours of this heatmap
-      follow those of Fig. 4 cell by cell. Settings without detected information
+      printed in each cell in percent (100 * rho), like the gains of Fig. 4; a dot
+      marks a 95% subject-bootstrap interval of rho that excludes 0. Because the
+      relative improvement equals 100 * kappa * rho and kappa > 0 wherever
+      information is detected, the colours of this heatmap follow those of Fig. 4
+      cell by cell. Settings without detected information
       (rho undefined) are gray and marked "n.d.". The drawing style (canvas width,
       cell size, gaps, fonts, dots, colour bar, footnote) is that of
       plot_aurc_improvement_heatmap.py, so that both figures print alike when
@@ -257,8 +258,9 @@ def cell_value(df, head, strategy, depth, dataset):
     return None if hit.empty else hit.iloc[0]
 
 
-def make_heatmap_figure(df, fig_width=13.5, vmax=0.8):
-    """Alignment heatmap in the style of plot_aurc_improvement_heatmap.make_heatmap."""
+def make_heatmap_figure(df, fig_width=13.5, vmax=80.0):
+    """Alignment heatmap (100 * rho, in %) in the style of
+    plot_aurc_improvement_heatmap.make_heatmap; vmax is in % as well."""
     plt.rcParams.update({"font.family": "serif",
                          "font.serif": ["DejaVu Serif", "Times New Roman", "serif"],
                          "mathtext.fontset": "dejavusans",
@@ -294,9 +296,9 @@ def make_heatmap_figure(df, fig_width=13.5, vmax=0.8):
                 q = cell_value(df, head, strategy, depth, dataset)
                 known = q is not None and q["detected"] and np.isfinite(q["rho"])
                 if known:
-                    rho = float(q["rho"])
-                    face, label = cmap(norm(rho)), f"{rho:+.2f}"
-                    color = "white" if abs(rho) >= vmax * 0.56 else "#222222"
+                    rho_pct = 100 * float(q["rho"])
+                    face, label = cmap(norm(rho_pct)), f"{rho_pct:+.0f}"
+                    color = "white" if abs(rho_pct) >= vmax * 0.56 else "#222222"
                 else:
                     undetected |= q is not None
                     face, label, color = MISSING, "\u2013" if q is None else "n.d.", "#888888"
@@ -328,7 +330,7 @@ def make_heatmap_figure(df, fig_width=13.5, vmax=0.8):
                         bottom=BOTTOM_IN / fig_h, wspace=0.24)
     cax = fig.add_axes((0.32, CBAR_Y_IN / fig_h, 0.56, CBAR_H_IN / fig_h))
     cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation="horizontal")
-    cb.set_label(r"Alignment $\hat{\rho}$ (< 0: worse than random rejection)"
+    cb.set_label(r"Alignment $\hat{\rho}$ (%; < 0: worse than random rejection)"
                  "  \u00b7  higher is better", fontsize=9, labelpad=4)
     cb.ax.tick_params(labelsize=8, length=3)
     cb.outline.set_linewidth(0.5)
@@ -342,7 +344,7 @@ def make_heatmap_figure(df, fig_width=13.5, vmax=0.8):
 # ----------------------------------------------------------------------------
 # Supplementary: information of every setting, one strip per score
 # ----------------------------------------------------------------------------
-STRIP_ORDER = [("raw_hr", "Raw HR"), ("motion", "Motion"),
+STRIP_ORDER = [("raw_hr", "Raw HR"), ("motion", "Motion Baseline"),
                ("/logistic_hr", "Aligned HR"), ("/har_entropy", "HAR entropy")]
 
 
@@ -411,8 +413,8 @@ def main(argv=None):
                     help="Strip and map: printed width in inches (default 7.16, IEEE figure*).")
     ap.add_argument("--heatmap-width", type=float, default=13.5,
                     help="Heatmap: canvas width in inches (default 13.5, as in the AURC heatmap).")
-    ap.add_argument("--vmax", type=float, default=0.8,
-                    help="Heatmap colour limit for |rho| (default 0.8).")
+    ap.add_argument("--vmax", type=float, default=80.0,
+                    help="Heatmap colour limit for |rho| in %% (default 80).")
     ap.add_argument("--xlim", type=float, default=1.3,
                     help="Map only: upper kappa limit (default 1.3); longer intervals end in an arrowhead.")
     ap.add_argument("--ylim", type=float, default=None,

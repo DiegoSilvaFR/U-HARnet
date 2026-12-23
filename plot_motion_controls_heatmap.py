@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Motion-intensity controls of Eq. (28): paired contrasts as a heatmap.
+"""Motion-intensity controls (Table I of the paper): paired contrasts as a heatmap.
 
 The evaluator fits three motion controls with the same training-only,
 inner out-of-fold protocol as the HR alignment and fusion strategies:
-  F  logistic(motion)
-  G  logistic(motion, HAR entropy)
-  H  logistic(HR uncertainty, motion, HAR entropy)
+  Aligned motion     logistic(motion)
+  Motion+Entropy     logistic(motion, HAR entropy)
+  HR+Motion+Entropy  logistic(HR uncertainty, motion, HAR entropy)
 
 Each cell shows a paired contrast between two strategies X and Y in
 percentage points of relative improvement over random rejection,
@@ -14,10 +14,12 @@ percentage points of relative improvement over random rejection,
 
 averaged over subjects with R_all > 0 (X and Y rank the same predictions, so
 R_all is shared). Positive (blue) values favour X. Rows per HR head:
-  G - E   motion beyond calibrated HAR entropy
-  D - G   HR uncertainty vs. motion as the complement of entropy
-  H - G   HR uncertainty beyond motion and entropy
-  B - F   aligned HR uncertainty vs. aligned motion
+  Motion+Entropy vs. Aligned entropy     motion beyond calibrated HAR entropy
+  HR+Entropy vs. Motion+Entropy          HR vs. motion as the complement of entropy
+  HR+Motion+Entropy vs. Motion+Entropy   HR uncertainty beyond motion and entropy
+  Aligned HR vs. Aligned motion          HR uncertainty vs. motion after alignment
+In the CE block, CE uncertainty takes the place of HR uncertainty and the row
+labels say CE; the summary CSV keeps the same contrast names for every head.
 
 A dot marks a significant difference after Holm correction (two-sided paired
 Wilcoxon on subject-level AURC, family 'motion_control' in
@@ -29,8 +31,8 @@ Run from the repository root after downstream_experiments.py:
     python plot_motion_controls_heatmap.py --output-dir figures
 
 Outputs: motion_controls_heatmap.{pdf,png}, motion_controls_summary.csv
-(contrasts) and motion_controls_vs_random.csv (relative improvement of F, G,
-H over random rejection, with the one-sided tests of the evaluator).
+(contrasts) and motion_controls_vs_random.csv (relative improvement of the
+motion controls over random rejection, with the one-sided tests of the evaluator).
 """
 
 from __future__ import annotations
@@ -57,18 +59,22 @@ from plot_aurc_improvement_heatmap import (
 )
 
 CONTRASTS = OrderedDict([
-    # label: (strategy X, strategy Y, row label)
-    ("G_vs_E", ("/motion_fusion", "/logistic_har_entropy", "G \u2212 E")),
-    ("D_vs_G", ("/fusion", "/motion_fusion", "D \u2212 G")),
-    ("H_vs_G", ("/full_fusion", "/motion_fusion", "H \u2212 G")),
-    ("B_vs_F", ("/logistic_hr", "/logistic_motion", "B \u2212 F")),
+    # "X vs. Y": (strategy X, strategy Y)
+    ("Motion+Entropy vs. Aligned entropy", ("/motion_fusion", "/logistic_har_entropy")),
+    ("HR+Entropy vs. Motion+Entropy", ("/fusion", "/motion_fusion")),
+    ("HR+Motion+Entropy vs. Motion+Entropy", ("/full_fusion", "/motion_fusion")),
+    ("Aligned HR vs. Aligned motion", ("/logistic_hr", "/logistic_motion")),
 ])
-CONTROLS = OrderedDict([("/logistic_motion", "F"), ("/motion_fusion", "G"),
-                        ("/full_fusion", "H")])
-KEY = ("G\u2212E: motion beyond calibrated entropy   \u00b7   "
-       "D\u2212G: HR vs. motion as the complement of entropy   \u00b7   "
-       "H\u2212G: HR beyond motion and entropy   \u00b7   "
-       "B\u2212F: aligned HR vs. aligned motion")
+CONTROLS = OrderedDict([("/logistic_motion", "Aligned motion"),
+                        ("/motion_fusion", "Motion+Entropy"),
+                        ("/full_fusion", "HR+Motion+Entropy")])
+
+
+def row_label(head: str, contrast: str) -> str:
+    """Two-line tick label; the CE block ranks by CE instead of HR uncertainty."""
+    if head == "CE":
+        contrast = contrast.replace("HR", "CE")
+    return contrast.replace(" vs. ", "\nvs. ")
 
 
 def pairwise_tests_path(json_path: Path) -> Path:
@@ -78,7 +84,7 @@ def pairwise_tests_path(json_path: Path) -> Path:
 
 
 def load_pairwise(json_path: Path) -> dict:
-    """{(depth, head, contrast): row} for the motion-control family."""
+    """{(depth, method X, method Y): row} for the motion-control family."""
     path = pairwise_tests_path(json_path)
     if not path.is_file():
         warnings.warn(f"No contrast tests in {path}; markers omitted for this dataset.")
@@ -90,12 +96,12 @@ def load_pairwise(json_path: Path) -> dict:
                 continue
             m = re.match(r"finetuned_(\d+)_results", row["finetuning"])
             if m:
-                table[(int(m.group(1)), row["upstream_head"], row["contrast"])] = row
+                table[(int(m.group(1)), row["method_a"], row["method_b"])] = row
     return table
 
 
 def load_random(json_path: Path) -> dict:
-    """{(depth, method): row} of the one-sided tests of F, G and H."""
+    """{(depth, method): row} of the one-sided tests of the motion controls."""
     path = random_rejection_tests_path(json_path)
     if not path.is_file():
         return {}
@@ -146,10 +152,10 @@ def load(paths, include_ce, alpha):
             for head in heads:
                 if head == "CE" and depth != 0:
                     continue
-                for label, (x, y, _) in CONTRASTS.items():
+                for label, (x, y) in CONTRASTS.items():
                     d = paired_difference(_lookup_units(cls, depth, head + x),
                                           _lookup_units(cls, depth, head + y))
-                    test = tests.get((depth, head, label), {})
+                    test = tests.get((depth, head + x, head + y), {})
                     p_holm = _float(test.get("p_holm"))
                     contrasts.append(dict(
                         dataset=dataset, fine_tuning_pct=depth, head=head, contrast=label,
@@ -161,12 +167,12 @@ def load(paths, include_ce, alpha):
                         p=_float(test.get("p")), p_holm=p_holm,
                         significant=bool(alpha is not None and math.isfinite(p_holm) and p_holm < alpha),
                         source_file=str(path)))
-                for suffix, letter in CONTROLS.items():
+                for suffix, strategy in CONTROLS.items():
                     gains = relative_improvement(_lookup_units(cls, depth, head + suffix))
                     test = random_tests.get((depth, head + suffix), {})
                     p_holm = _float(test.get("p_holm"))
                     controls.append(dict(
-                        dataset=dataset, fine_tuning_pct=depth, head=head, strategy=letter,
+                        dataset=dataset, fine_tuning_pct=depth, head=head, strategy=strategy,
                         method=head + suffix, n_units=len(gains),
                         mean_improvement_pct=float(gains.mean()) if len(gains) else math.nan,
                         sd_improvement_pct=float(gains.std(ddof=1)) if len(gains) > 1 else math.nan,
@@ -196,8 +202,8 @@ def plot(heads, records, stem: Path, alpha, show_significance, preview, vlim=Non
         ys = [c for (h, _), c in zip(rows, centers) if h == head]
         blocks.append((heads[head], float(np.mean(ys))))
 
-    height = 2.45 + 0.33 * len(rows) + 0.11 * (len(heads) - 1) + (0.2 if preview else 0)
-    height += 0.5  # colorbar, key and marker legend below the panels
+    height = 2.25 + 0.36 * len(rows) + 0.11 * (len(heads) - 1) + (0.2 if preview else 0)
+    height += 0.5  # colorbar and marker legend below the panels
     fig, axes = plt.subplots(1, 3, figsize=(12.6, height), sharey=True)
     titles = ["Frozen encoder (0%)", "Partial fine-tuning (25%)", "Full fine-tuning (100%)"]
     for k, (ax, depth) in enumerate(zip(axes, DEPTHS)):
@@ -223,9 +229,10 @@ def plot(heads, records, stem: Path, alpha, show_significance, preview, vlim=Non
         ax.set_xticklabels(datasets, fontsize=8.4, rotation=28, ha="right", rotation_mode="anchor")
         ax.set_yticks(centers)
         if k == 0:
-            ax.set_yticklabels([CONTRASTS[label][2] for _, label in rows], fontsize=8.8)
+            ax.set_yticklabels([row_label(*row) for row in rows], fontsize=8.6,
+                               linespacing=1.15)
             for name, y in blocks:
-                ax.text(-0.22, y, name, transform=ax.get_yaxis_transform(),
+                ax.text(-0.53, y, name, transform=ax.get_yaxis_transform(),
                         ha="right", va="center", fontsize=9.6)
         ax.tick_params(axis="x", length=0, pad=3)
         ax.tick_params(axis="y", length=0, pad=4, labelleft=k == 0)
@@ -233,17 +240,15 @@ def plot(heads, records, stem: Path, alpha, show_significance, preview, vlim=Non
             spine.set_visible(False)
 
     extra = 0.2 if preview else 0.0           # room for the preview note (inches)
-    base = 2.05 + extra                        # axes bottom, above the rotated labels
-    fig.subplots_adjust(left=0.19, right=0.99, top=1 - 0.36 / height,
-                        bottom=base / height, wspace=0.24)
+    base = 1.85 + extra                        # axes bottom, above the rotated labels
+    fig.subplots_adjust(left=0.25, right=0.99, top=1 - 0.36 / height,
+                        bottom=base / height, wspace=0.10)
     cax = fig.add_axes((0.25, (base - 1.0) / height, 0.62, 0.16 / height))
     cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation="horizontal")
     cb.set_label("Mean paired difference in relative AURC improvement (percentage points)  \u00b7  "
                  "positive favours the first strategy", fontsize=9, labelpad=4)
     cb.ax.tick_params(labelsize=8, length=3)
     cb.outline.set_linewidth(0.5)
-    fig.text(0.5, (0.40 + extra) / height, KEY, ha="center", va="bottom",
-             fontsize=7.6, color="#333333")
     if show_significance:
         fig.text(0.5, (0.20 + extra) / height,
                  "\u25CF  significant difference after Holm correction (two-sided paired Wilcoxon "
