@@ -57,7 +57,9 @@ The 0% HR heads share the same frozen embedding; 25% and 100% may yield differen
 
 ```text
 U-HARnet/
-├── upstream_hr.py                  # Upstream HR risk-coverage evaluation + plot
+├── upstream_hr.py                  # Upstream HR risk-coverage evaluation + plots
+├── plot_upstream_risk_coverage.py  # Upstream figures (main text, Supp.) from the evaluation CSVs
+├── upstream_hr_risk_coverage/      # Stored upstream results
 ├── benchmark_upstream_heads.py     # Frozen encoder + 0% HR-head inference
 ├── benchmark_upstream_finetuned.py # Fine-tuned HR checkpoint loading / inference
 ├── downstream_experiments.py       # Downstream retrieval, LOSO probe and statistics
@@ -231,8 +233,16 @@ Outputs in `upstream_hr_risk_coverage/`:
 | --- | --- |
 | `risk_coverage_per_user.csv` | MSE for each subject, head, regime, ranking score (`hr_uncertainty` or `motion`) and coverage |
 | `risk_coverage_mean_sd.csv` | Across-subject mean/SD per head, regime, ranking score and coverage |
-| `risk_coverage.png` / `.pdf` | Three-panel (or selected-regime) HR risk–coverage figure |
+| `risk_coverage_vs_motion.csv` | Both rankings against random rejection and against each other (relative improvement, Holm-corrected Wilcoxon tests) |
+| `risk_coverage.png` / `.pdf` | Main-text figure: HR-uncertainty ranking (±1 SD) with each head's random-rejection reference |
+| `risk_coverage_motion.png` / `.pdf` | Supplementary figure: HR uncertainty vs. motion baseline, and their paired difference (95% CI) |
 | `config.json` | Evaluation settings used for resume/checkpoint bookkeeping |
+
+To redraw the figures and `risk_coverage_vs_motion.csv` from the stored CSVs, without a GPU or checkpoints:
+
+```bash
+python plot_upstream_risk_coverage.py
+```
 
 **Interpretation:** A descending MSE as more uncertain windows are rejected indicates useful uncertainty ordering for the **upstream HR target**. This alone does not establish that the same ordering predicts downstream HAR errors; that is evaluated in the next section. HR MSE is computed on the standardized target used by the script, not automatically in `bpm²`.
 
@@ -589,7 +599,8 @@ nested within bins of `C` (3×3 per subject below 1,500 windows, 5×5 above):
 * `motion_beyond_entropy` — reference.
 
 Outputs (`figures/`): `kappa_rho_summary.csv` (one row per dataset × regime × head ×
-strategy, including `motion`), `conditional_information.csv`,
+strategy, including `motion` and the three motion controls; the stored run with the
+controls is in `figures/kappa_rho_controls/`), `conditional_information.csv`,
 `alignment_heatmap.{pdf,png}` (Fig. 5: alignment of every setting, in percent, in the
 layout of Fig. 4), `information_by_score.{pdf,png}` (Supplementary: information of every
 setting by score) and `information_alignment_map.{pdf,png}` (kappa-rho map with

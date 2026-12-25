@@ -114,6 +114,7 @@ lightning_logs/
 tensorboard/
 outputs/
 artifacts/
+ssl_wearables/data
 
 # =========================
 # Miscellaneous

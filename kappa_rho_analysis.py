@@ -10,7 +10,7 @@ and rho_U = Corr(m(U), ln W) is the alignment term (W = rank percentile).
 This script estimates both terms from the per-window files written by
 downstream_experiments.py (downstream_results/.../windows/windows_*.parquet
 or .csv.gz), for every dataset, fine-tuning regime, HR head and ranking
-strategy, plus the motion-intensity baseline.
+strategy, including the motion controls, plus the motion-intensity baseline.
 
 Estimators (per held-out subject s, then averaged over subjects, exactly as
 the relative AURC improvements in Fig. 4):
@@ -108,6 +108,10 @@ STRATEGIES = OrderedDict([
     ("/har_entropy", "/har_entropy"),
     ("/fusion", "/fusion"),
     ("/logistic_har_entropy", "/logistic_har_entropy"),
+    # Motion controls: the first two do not depend on the HR head.
+    ("/logistic_motion", "/logistic_motion"),
+    ("/motion_fusion", "/motion_fusion"),
+    ("/full_fusion", "/full_fusion"),
 ])
 
 
@@ -358,11 +362,12 @@ def analyse(files, loss_col, bins_spec, n_boot, thin, seed):
 
         for source in sources:
             for suffix, strategy in STRATEGIES.items():
-                col = (source + suffix if suffix in ("", "/logistic_hr", "/fusion")
+                col = (source + suffix if suffix in ("", "/logistic_hr", "/fusion", "/full_fusion")
                        else suffix.lstrip("/"))
                 if col not in df.columns:
                     continue
-                shared = col in ("har_entropy", "logistic_har_entropy")
+                shared = col in ("har_entropy", "logistic_har_entropy", "logistic_motion",
+                                 "motion_fusion")
                 res = run(col, (path, col) if shared else None)
                 if res is None:
                     continue

@@ -6,6 +6,9 @@ windows with the highest HR uncertainty and measure the retained prediction
 MSE. The underlying risk calculation is reused unchanged from
 benchmark_upstream_heads.risk_coverage_curve_regression.
 
+Outputs, in --output-dir: risk_coverage_per_user.csv and _mean_sd.csv, and the
+figures and comparison table of plot_upstream_risk_coverage.py.
+
 The plotted curve is the UNWEIGHTED mean of subjects' MSE values at each
 coverage level; its shaded band is +/-1 sample SD BETWEEN subjects.
 No subject windows are pooled before rejection/ranking. No new training,
@@ -21,6 +24,10 @@ Requires the existing benchmark_upstream_heads.py,
 benchmark_upstream_finetuned.py and downstream_experiments.py modules, the
 upstream checkpoints and the held-out windows in TEST_DIR.
 
+Run from the repository root, or from its parent folder if the benchmark helpers
+use paths that start with U-HARnet/. To redraw the figures only, without models:
+plot_upstream_risk_coverage.py.
+
 Example:
     python upstream_hr.py --regimes 0,25,100
     python upstream_hr.py --resume
@@ -29,23 +36,24 @@ import argparse
 import gc
 import inspect
 import json
+import os
 from pathlib import Path
 
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-from matplotlib.lines import Line2D
 import numpy as np
 import pandas as pd
 import torch
 
 from benchmark_upstream_heads import benchmark_heads, risk_coverage_curve_regression
-from benchmark_upstream_finetuned import make_upstream_results, take_id
+from benchmark_upstream_finetuned import make_upstream_results
 from downstream_experiments import window_motion_intensity
+from plot_upstream_risk_coverage import make_outputs
 
 
 # Held-out upstream HR windows, as read by the two benchmark helpers.
 TEST_DIR = 'ssl_wearables/data/ssl/ssl_ai4wellness/data/test/'
+# '' when run from the repository root, 'U-HARnet/' when run from its parent.
+ROOT = '' if os.path.isfile(TEST_DIR + 'file_list.csv') else 'U-HARnet/'
+TEST_DIR = ROOT + TEST_DIR
 HEAD_TYPES = ('gaussian', 'student_t', 'mc_dropout')
 SCORES = ('hr_uncertainty', 'motion')  # Rejection scores; higher = rejected first.
 OUTPUT_SIZE = {'mc_dropout': 1, 'gaussian': 2, 'student_t': 3}
@@ -120,6 +128,27 @@ def require_users(df):
     raise ValueError('Expected a user_id/subject_id/subject/user column.')
 
 
+def get_ids():
+    """User ids and .npz paths of the held-out users, in file_list.csv order.
+
+    Users listed in file_list.csv whose .npz is not in TEST_DIR are reported
+    and left out here. The evaluated users are always those returned by the
+    benchmark helpers; evaluate_one() fails if one of them has no motion.
+    """
+    listed = pd.read_csv(TEST_DIR + 'file_list.csv').file_list
+    # Files are user_<id>.npz; the benchmark helpers use <id> alone as user_id.
+    raw_ids = [Path(str(f).strip()).stem.replace('user_', '', 1) for f in listed]
+    found = [u for u in raw_ids if os.path.isfile(TEST_DIR + 'user_' + u + '.npz')]
+    missing = [u for u in raw_ids if u not in set(found)]
+    if not found:
+        raise FileNotFoundError('No held-out .npz files in {} (cwd: {}).'.format(
+            TEST_DIR, os.getcwd()))
+    if missing:
+        print('WARNING: {} of {} users in file_list.csv have no .npz in TEST_DIR: {}'.format(
+            len(missing), len(raw_ids), ', '.join(missing)), flush=True)
+    return found, [TEST_DIR + 'user_' + u + '.npz' for u in found]
+
+
 def load_upstream_motion():
     """Motion intensity of every held-out window: {user_id: (motion, raw_hr)}.
 
@@ -127,10 +156,8 @@ def load_upstream_motion():
     benchmark_heads() and make_upstream_results(). Raw HR is kept only so that
     evaluate_one() can verify that the rows are aligned.
     """
-    file_list = pd.read_csv(TEST_DIR + 'file_list.csv').file_list
     motion = {}
-    for path in file_list.apply(take_id).unique():
-        user = path.replace(TEST_DIR + 'user_', '').replace('.npz', '')
+    for user, path in zip(*get_ids()):
         with np.load(path) as data:
             motion[user] = (window_motion_intensity(data['X']),
                             np.asarray(data['hr'], dtype=float))
@@ -195,6 +222,12 @@ def evaluate_one(df, method, regime, motion):
     if not all(np.isfinite(v).all() for v in numeric.values()):
         raise ValueError('{}%/{} has nonfinite HR data.'.format(regime, method))
 
+    no_motion = [str(u) for u in pd.unique(subjects) if str(u) not in motion]
+    if no_motion:
+        raise ValueError('{}%/{}: {} benchmark user(s) have no motion data, e.g. {}; '
+                         'motion ids look like {}.'.format(
+                             regime, method, len(no_motion), no_motion[:6], list(motion)[:2]))
+
     rows = []
     for user in pd.unique(subjects):
         indices = np.flatnonzero(subjects == user)
@@ -237,84 +270,10 @@ def aggregate_curves(per_user):
     )
 
 
-def plot_risk_coverage(summary, output_dir, regimes):
-    """ONE line plot, panels for fine-tuning, HR heads colored consistently.
-
-    Solid lines: windows ranked by the head's HR uncertainty (+/-1 SD band).
-    Dashed lines: the same head's MSE with windows ranked by motion intensity;
-    their SD is in risk_coverage_mean_sd.csv and is not drawn, for legibility.
-    """
-    colors = {
-        'gaussian': '#2878B5',
-        'student_t': '#CC6F38',
-        'mc_dropout': '#489674',
-    }
-    labels = {
-        'gaussian': 'Gaussian',
-        'student_t': 'Student-t',
-        'mc_dropout': 'MC Dropout',
-    }
-    styles = {
-        'hr_uncertainty': dict(linestyle='-', marker='o', markersize=2.6, linewidth=1.2),
-        'motion': dict(linestyle=(0, (3.2, 1.6)), marker='D', markersize=2.6,
-                       linewidth=1.0, markerfacecolor='white', markeredgewidth=0.7),
-    }
-    score_labels = {
-        'hr_uncertainty': 'Ranked by HR uncertainty',
-        'motion': 'Ranked by motion baseline',
-    }
-    # Three panels put the legend on one row; fewer panels need three rows.
-    n = len(regimes)
-    legend_cols, legend_in = (5, 0.24) if n == 3 else (2, 0.58)
-    width, height = max(2.25 * n + 0.35, 3.5), 2.5 + legend_in
-    # Drawn at the printed width (two-column IEEE page), so font sizes are real.
-    with plt.rc_context({'font.size': 8, 'axes.titlesize': 8.5, 'axes.labelsize': 8,
-                         'xtick.labelsize': 7, 'ytick.labelsize': 7,
-                         'legend.fontsize': 8, 'axes.linewidth': 0.6,
-                         'xtick.major.width': 0.6, 'ytick.major.width': 0.6,
-                         'pdf.fonttype': 42, 'ps.fonttype': 42}):
-        fig, axes = plt.subplots(1, n, figsize=(width, height),
-                                 sharey=True, squeeze=False)
-        for ax, regime in zip(axes[0], regimes):
-            sub = summary[summary['finetuning'] == regime]
-            for score in SCORES:
-                for head in HEAD_TYPES:
-                    curve = sub[(sub['method'] == head) & (sub['score'] == score)
-                                ].sort_values('coverage_pct', ascending=False)
-                    if curve.empty:
-                        continue
-                    x = curve['coverage_pct'].to_numpy(dtype=float)
-                    mean = curve['mse_mean'].to_numpy(dtype=float)
-                    ax.plot(x, mean, color=colors[head], **styles[score])
-                    if score == 'hr_uncertainty':
-                        sd = curve['mse_sd'].fillna(0).to_numpy(dtype=float)
-                        ax.fill_between(x, mean - sd, mean + sd, color=colors[head],
-                                        alpha=0.13, linewidth=0)
-            ax.set_title('{}% fine-tuning'.format(regime))
-            ax.set_xlim(100, 10)
-            ax.set_xticks([100, 80, 60, 40, 20, 10])
-            ax.set_xlabel('Coverage (%)')
-            ax.grid(alpha=0.22, linewidth=0.5)
-        axes[0, 0].set_ylabel('MSE')
-
-        # Color identifies the head; line style identifies the ranking score.
-        handles = [Line2D([], [], color=colors[h], linewidth=2.4, label=labels[h])
-                   for h in HEAD_TYPES]
-        handles += [Line2D([], [], color='#444444', label=score_labels[k], **styles[k])
-                    for k in SCORES]
-        fig.legend(handles=handles, loc='upper center', ncol=legend_cols, frameon=False,
-                   columnspacing=1.3, handlelength=2.4, handletextpad=0.5)
-        fig.tight_layout(rect=[0, 0, 1, 1 - legend_in / height], w_pad=1.0)
-
-        fig.savefig(output_dir / 'risk_coverage.png', dpi=450)
-        fig.savefig(output_dir / 'risk_coverage.pdf')
-        plt.close(fig)
-
-
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--model-root', default='ssl_wearables/output_hr/')
+    parser.add_argument('--model-root', default=ROOT + 'ssl_wearables/output_hr/')
     parser.add_argument('--output-dir', default='upstream_hr_risk_coverage')
     parser.add_argument('--regimes', default='0,25,100',
                         help='Any subset of 0,25,100; default: all three.')
@@ -357,7 +316,8 @@ def main(argv=None):
             for key in ('model_root', 'inference_batch_size', 'aggregation'):
                 if previous.get(key) != config[key]:
                     raise ValueError('Cannot resume incompatible configuration: {}.'.format(key))
-            curves = pd.read_csv(curves_path, dtype={'user_id': str})
+            curves = pd.read_csv(curves_path, dtype={'user_id': str},
+                                 float_precision='round_trip')
     elif curves_path.exists():
         print('WARNING: replacing existing risk--coverage outputs. '
               'Use --resume to keep completed results.', flush=True)
@@ -387,6 +347,15 @@ def main(argv=None):
         aggregate_curves(curves).to_csv(summary_path, index=False)
         print('  Saved {}%/{} ({} users)'.format(
             regime, head, frame.user_id.nunique()), flush=True)
+
+    # Fail before any inference if a fine-tuned checkpoint is not where expected.
+    absent = [str(path) for regime in regimes if regime for head in HEAD_TYPES
+              for path in [Path(args.model_root) / CHECKPOINTS[regime][head]]
+              if not is_done(regime, head) and not path.is_file()]
+    if absent:
+        raise FileNotFoundError('Missing checkpoint(s):\n  {}\n.mdl files in {}:\n  {}'.format(
+            '\n  '.join(absent), args.model_root,
+            '\n  '.join(sorted(f.name for f in Path(args.model_root).glob('*.mdl'))) or 'none'))
 
     motion = None
     if not all(is_done(regime, head) for regime in regimes for head in HEAD_TYPES):
@@ -430,9 +399,8 @@ def main(argv=None):
     # Keep all completed regimes in the checkpoint, even when plotting a subset.
     curves.to_csv(curves_path, index=False)
     aggregate_curves(curves).to_csv(summary_path, index=False)
-    plot_risk_coverage(summary, outdir, regimes)
-    print('\nSaved full-test per-user risk--coverage curves, mean +/- SD, '
-          'and one line plot to {}'.format(outdir.resolve()), flush=True)
+    make_outputs(selected, outdir, regimes)
+    print('\nSaved curves, figures and tables to {}'.format(outdir.resolve()), flush=True)
     return selected, summary
 
 
