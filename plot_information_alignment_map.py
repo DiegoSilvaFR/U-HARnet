@@ -8,16 +8,18 @@ three figures to --output-dir:
       Fig. 5 of the paper. Alignment rho of every setting, in the same rows and
       columns as the AURC heatmap of Fig. 4 (plot_aurc_improvement_heatmap.py):
       head blocks (Gaussian, Student-t, MC Dropout, CE), score rows (raw HR,
-      motion, aligned HR, HAR entropy), regime blocks and datasets. The value is
-      printed in each cell in percent (100 * rho), like the gains of Fig. 4; a dot
-      marks a 95% subject-bootstrap interval of rho that excludes 0. Because the
-      relative improvement equals 100 * kappa * rho and kappa > 0 wherever
-      information is detected, the colours of this heatmap follow those of Fig. 4
-      cell by cell. Settings without detected information
-      (rho undefined) are gray and marked "n.d.". The drawing style (canvas width,
-      cell size, gaps, fonts, dots, colour bar, footnote) is that of
-      plot_aurc_improvement_heatmap.py, so that both figures print alike when
-      they are included at the same width; keep the two in step.
+      motion, aligned HR, HAR entropy), regime blocks and datasets. The colour
+      shows only what can be compared across cells: the sign of rho (blue:
+      favorable, red: inverse) and whether its 95% subject-bootstrap interval
+      excludes 0 (dark) or not (light). The magnitude of rho also depends on the
+      distribution of the error probability (Supplement, "Range of the Alignment
+      Term"), so it is printed in each cell in percent but not encoded by colour.
+      --heatmap-style continuous restores the diverging colour scale, with dots
+      for intervals that exclude 0. Settings without detected information
+      (rho undefined) are gray and marked "n.d.". Canvas width, cell size, gaps
+      and fonts are those of plot_aurc_improvement_heatmap.py, so that both
+      figures print alike when they are included at the same width; keep the two
+      in step.
 
   information_by_score.{pdf,png}
       Supplementary figure. Information kappa of every setting, one strip per
@@ -227,12 +229,20 @@ CE_ROWS = [("raw_hr", "Raw CE"), ("/logistic_hr", "Aligned CE")]
 HEAD_BLOCKS = [("gaussian", "Gaussian NLL"), ("student_t", "Student-t NLL"),
                ("mc_dropout", "MC Dropout"), ("CE", "CE (0% only)")]
 MISSING = "#E9E9E9"
+# Orientation colours: (sign of rho, interval excludes 0) -> (cell, text, legend entry).
+ORIENTATION = OrderedDict([
+    ((-1, True), ("#B2182B", "white", r"Inverse ($\hat{\rho}<0$), 95% CI excludes 0")),
+    ((-1, False), ("#F9CDB8", "#222222", "Inverse, 95% CI includes 0")),
+    ((1, False), ("#C5DFEE", "#222222", "Favorable, 95% CI includes 0")),
+    ((1, True), ("#2166AC", "white", r"Favorable ($\hat{\rho}>0$), 95% CI excludes 0")),
+])
 # Vertical layout of the AURC heatmap in inches (its 19-row, 8.85 in tall figure).
 # Fixed lengths, not figure fractions: this heatmap has fewer rows, and its cells,
 # margins and colour bar must still come out at the same size.
 ROW_IN, GROUP_GAP = 0.3228, 0.22                 # row height; gap between heads (in rows)
 TOP_IN, BOTTOM_IN = 0.646, 1.859                 # margins above and below the cells
 CBAR_Y_IN, CBAR_H_IN, NOTE_Y_IN = 0.699, 0.195, -0.106
+BOTTOM_KEY_IN, KEY_Y_IN = 0.93, 0.02             # same, with the colour key of the orientation style
 
 
 def _style():
@@ -258,9 +268,15 @@ def cell_value(df, head, strategy, depth, dataset):
     return None if hit.empty else hit.iloc[0]
 
 
-def make_heatmap_figure(df, fig_width=13.5, vmax=80.0):
-    """Alignment heatmap (100 * rho, in %) in the style of
-    plot_aurc_improvement_heatmap.make_heatmap; vmax is in % as well."""
+def make_heatmap_figure(df, fig_width=13.5, vmax=80.0, style="orientation"):
+    """Alignment heatmap (100 * rho, in %) in the layout of
+    plot_aurc_improvement_heatmap.make_heatmap. style "orientation" colours the
+    sign of rho and whether its interval excludes 0; "continuous" colours the
+    value itself (vmax in %), which invites comparisons of magnitude."""
+    if style not in ("orientation", "continuous"):
+        raise ValueError(f"unknown heatmap style: {style}")
+    by_sign = style == "orientation"
+    bottom_in = BOTTOM_KEY_IN if by_sign else BOTTOM_IN
     plt.rcParams.update({"font.family": "serif",
                          "font.serif": ["DejaVu Serif", "Times New Roman", "serif"],
                          "mathtext.fontset": "dejavusans",
@@ -284,7 +300,7 @@ def make_heatmap_figure(df, fig_width=13.5, vmax=80.0):
         blocks.append((head_label, float(np.mean(centers))))
 
     cells_in = y * ROW_IN
-    fig_h = TOP_IN + cells_in + BOTTOM_IN
+    fig_h = TOP_IN + cells_in + bottom_in
     fig, axes = plt.subplots(1, len(DEPTHS), figsize=(fig_width, fig_h), sharey=True)
     cmap = plt.get_cmap("RdBu")                  # negative red, positive blue
     norm = TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
@@ -297,15 +313,20 @@ def make_heatmap_figure(df, fig_width=13.5, vmax=80.0):
                 known = q is not None and q["detected"] and np.isfinite(q["rho"])
                 if known:
                     rho_pct = 100 * float(q["rho"])
-                    face, label = cmap(norm(rho_pct)), f"{rho_pct:+.0f}"
-                    color = "white" if abs(rho_pct) >= vmax * 0.56 else "#222222"
+                    excludes_0 = bool(q["rho_lo"] > 0 or q["rho_hi"] < 0)
+                    label = f"{rho_pct:+.0f}".replace("-", "\u2212")
+                    if by_sign:
+                        face, color, _ = ORIENTATION[(1 if rho_pct > 0 else -1, excludes_0)]
+                    else:
+                        face = cmap(norm(rho_pct))
+                        color = "white" if abs(rho_pct) >= vmax * 0.56 else "#222222"
                 else:
                     undetected |= q is not None
                     face, label, color = MISSING, "\u2013" if q is None else "n.d.", "#888888"
                 ax.add_patch(Rectangle((j - 0.5, yc - 0.5), 1, 1, facecolor=face,
                                        edgecolor="white", linewidth=0.85))
                 ax.text(j, yc, label, ha="center", va="center", fontsize=7.7, color=color)
-                if known and (q["rho_lo"] > 0 or q["rho_hi"] < 0):
+                if known and excludes_0 and not by_sign:
                     # One style on every background: plain dark dot.
                     ax.plot(j + 0.34, yc - 0.30, marker="o", markersize=3.2,
                             markerfacecolor="#111111", markeredgewidth=0,
@@ -327,11 +348,21 @@ def make_heatmap_figure(df, fig_width=13.5, vmax=80.0):
             spine.set_visible(False)
 
     fig.subplots_adjust(left=0.285, right=0.987, top=1 - TOP_IN / fig_h,
-                        bottom=BOTTOM_IN / fig_h, wspace=0.24)
+                        bottom=bottom_in / fig_h, wspace=0.24)
+    if by_sign:
+        handles = [Rectangle((0, 0), 1, 1, facecolor=face, edgecolor="none", label=text)
+                   for face, _, text in ORIENTATION.values()]
+        if undetected:
+            handles.append(Rectangle((0, 0), 1, 1, facecolor=MISSING, edgecolor="none",
+                                     label="n.d.: no information detected"))
+        fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.555, KEY_Y_IN / fig_h),
+                   ncol=len(handles), frameon=False, fontsize=10.5, handlelength=1.4,
+                   handleheight=1.0, columnspacing=1.3, handletextpad=0.5, borderaxespad=0)
+        return fig
     cax = fig.add_axes((0.32, CBAR_Y_IN / fig_h, 0.56, CBAR_H_IN / fig_h))
     cb = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=cax, orientation="horizontal")
-    cb.set_label(r"Alignment $\hat{\rho}$ (%; < 0: worse than random rejection)"
-                 "  \u00b7  higher is better", fontsize=9, labelpad=4)
+    cb.set_label(r"Alignment $\hat{\rho}$ (%): negative = inverse orientation, "
+                 "positive = favorable orientation", fontsize=9, labelpad=4)
     cb.ax.tick_params(labelsize=8, length=3)
     cb.outline.set_linewidth(0.5)
     note = "\u25CF  95% subject-level bootstrap interval of $\\hat{\\rho}$ excludes 0"
@@ -414,7 +445,10 @@ def main(argv=None):
     ap.add_argument("--heatmap-width", type=float, default=13.5,
                     help="Heatmap: canvas width in inches (default 13.5, as in the AURC heatmap).")
     ap.add_argument("--vmax", type=float, default=80.0,
-                    help="Heatmap colour limit for |rho| in %% (default 80).")
+                    help="Heatmap colour limit for |rho| in %% (default 80; continuous style only).")
+    ap.add_argument("--heatmap-style", choices=("orientation", "continuous"), default="orientation",
+                    help="Heatmap colours: sign of rho and whether its interval excludes 0 "
+                         "(default), or the value of rho.")
     ap.add_argument("--xlim", type=float, default=1.3,
                     help="Map only: upper kappa limit (default 1.3); longer intervals end in an arrowhead.")
     ap.add_argument("--ylim", type=float, default=None,
@@ -423,7 +457,7 @@ def main(argv=None):
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     summary = load_summary(args.summary)
-    save(make_heatmap_figure(summary, args.heatmap_width, args.vmax),
+    save(make_heatmap_figure(summary, args.heatmap_width, args.vmax, args.heatmap_style),
          args.output_dir / "alignment_heatmap", dpi=360, pad_inches=0.06)
     save(make_information_strip(summary, args.fig_width), args.output_dir / "information_by_score")
     if not args.no_map:
