@@ -39,7 +39,7 @@ HEADS = {
     'student_t': dict(label='Student-t NLL', color='#7B52AB', marker='h'),
     'mc_dropout': dict(label='MC Dropout', color='#009E91', marker='D'),
 }
-TITLES = {0: 'Frozen encoder (0%)', 25: 'Partial fine-tuning (25%)',
+TITLES = {0: 'Heads-only fine-tuning (0%)', 25: 'Partial fine-tuning (25%)',
           100: 'Full fine-tuning (100%)'}
 STYLE = {
     'font.family': 'serif', 'font.serif': ['DejaVu Serif', 'Times New Roman', 'serif'],

@@ -205,7 +205,7 @@ def plot(heads, records, stem: Path, alpha, show_significance, preview, vlim=Non
     height = 2.25 + 0.36 * len(rows) + 0.11 * (len(heads) - 1) + (0.2 if preview else 0)
     height += 0.5  # colorbar and marker legend below the panels
     fig, axes = plt.subplots(1, 3, figsize=(12.6, height), sharey=True)
-    titles = ["Frozen encoder (0%)", "Partial fine-tuning (25%)", "Full fine-tuning (100%)"]
+    titles = ["Heads-only fine-tuning (0%)", "Partial fine-tuning (25%)", "Full fine-tuning (100%)"]
     for k, (ax, depth) in enumerate(zip(axes, DEPTHS)):
         ax.set_title(titles[k], fontsize=11.5, fontweight="bold", pad=9)
         for (head, label), y in zip(rows, centers):

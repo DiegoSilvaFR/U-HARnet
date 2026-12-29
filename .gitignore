@@ -121,4 +121,5 @@ ssl_wearables/data
 # =========================
 *.pid
 *.seed
+*.ipynb
 .cache/

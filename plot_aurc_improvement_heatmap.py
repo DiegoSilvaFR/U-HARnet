@@ -454,7 +454,7 @@ def make_heatmap(records: list[dict], row_layout: list[tuple], dataset_names: li
     fig_height = 2.25 + 0.33 * n_rows + 0.11 * len(group_boundaries)
     fig, axes = plt.subplots(1, 3, figsize=(fig_width, fig_height),
                              sharey=True, constrained_layout=False)
-    titles = ["Frozen encoder (0%)", "Partial fine-tuning (25%)",
+    titles = ["Heads-only fine-tuning (0%)", "Partial fine-tuning (25%)",
               "Full fine-tuning (100%)"]
 
     # Split the left-side labeling into two visual columns:

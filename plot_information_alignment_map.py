@@ -100,7 +100,7 @@ ROW_LABELS = OrderedDict([
 ])
 SHARED_AT_ZERO = {"/har_entropy", "/logistic_har_entropy", "motion"}
 DEPTHS = (0, 25, 100)
-TITLES = {0: "Frozen encoder (0%)", 25: "Partial fine-tuning (25%)", 100: "Full fine-tuning (100%)"}
+TITLES = {0: "Heads-only fine-tuning (0%)", 25: "Partial fine-tuning (25%)", 100: "Full fine-tuning (100%)"}
 INK, MUTED, CURVE = "#222222", "#6b6b6b", "#d0d0cc"
 BASE, SMALL = 8, 7          # font sizes in print (pt): titles/labels, ticks/legend/notes
 MARKER_SIZE = {"o": 4.4, "s": 4.0, "^": 4.6, "D": 3.6, "h": 4.8}

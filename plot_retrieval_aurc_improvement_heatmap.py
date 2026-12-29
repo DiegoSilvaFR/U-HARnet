@@ -50,7 +50,7 @@ DATASETS = (
     ("REALWORLD", "realworld", "realworld"),
     ("USC-HAD", "usc", "usc"),
 )
-PANELS = {0: "Frozen encoder (0%)", 25: "Partial fine-tuning (25%)",
+PANELS = {0: "Heads-only fine-tuning (0%)", 25: "Partial fine-tuning (25%)",
           100: "Full fine-tuning (100%)"}
 HEADS = {"gaussian": "Gaussian NLL", "student_t": "Student-t NLL",
          "mc_dropout": "MC Dropout", "CE": "CE (0% only)"}
