@@ -4,7 +4,7 @@
 
 Smartwatches record heart rate (HR) automatically, but activity labels are costly to collect. So we train a model to predict HR from wrist acceleration, keep the uncertainty of its predictions, and test whether that uncertainty points to the errors of a human activity recognition (HAR) classifier.
 
-This repository has the code, trained models and results of the paper *Cross-Task Uncertainty Transfer Through Information and Alignment in Human Activity Recognition* (see [Citation](#citation)).
+This repository has the code, trained models and results of the paper *Cross-Task Uncertainty Transfer Through Information and Alignment in Human Activity Recognition*.
 
 ![Overview of U-HARnet in four parts: wearable data, heart-rate regression, activity recognition, and uncertainty transfer](figures/pipeline.jpg)
 
@@ -51,11 +51,9 @@ In file names and results, `0`, `25` and `100` are the percentage of the encoder
 
 ## Quick start: redraw the figures
 
-This uses the stored results, so it needs no GPU, no datasets and no PyTorch.
+This uses the stored results, so it needs no GPU, no datasets and no PyTorch. Clone or download this repository (about 250 MB, with the trained models), open a terminal in its folder and run:
 
 ```bash
-git clone https://github.com/DiegoSilvaFR/U-HARnet.git    # about 250 MB, with the trained models
-cd U-HARnet
 python -m venv .venv
 source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install numpy pandas scipy "matplotlib>=3.7"
@@ -248,19 +246,10 @@ python upstream_hr.py --regimes 0,25,100
 - **PAMAP2 has only five subjects**, so no single comparison with random rejection can be significant there.
 - **Small numerical differences are normal** on another GPU or PyTorch version. Package versions are not pinned.
 
-## Citation
+## Acknowledgment
 
-```bibtex
-@unpublished{defranca2026crosstask,
-  title  = {Cross-Task Uncertainty Transfer Through Information and Alignment in Human Activity Recognition},
-  author = {de Fran{\c{c}}a, Diego S. and Pitombeira-Neto, Anselmo R. and Cruz, L{\'i}via A. and de Macedo, Jos{\'e} Antonio F.},
-  year   = {2026},
-  note   = {Manuscript}
-}
-```
+This work builds on the pretrained encoder of:
 
-Please also cite the [encoder](https://doi.org/10.1038/s41746-024-01062-3) and the datasets you use.
+> H. Yuan, S. Chan, A. P. Creagh, C. Tong, A. Acquah, D. A. Clifton, and A. Doherty, "Self-supervised learning for human activity recognition using 700,000 person-days of wearable data," *npj Digital Medicine*, vol. 7, no. 91, 2024. [doi:10.1038/s41746-024-01062-3](https://doi.org/10.1038/s41746-024-01062-3)
 
-## License and acknowledgments
-
-The encoder in `ssl_wearables/` comes from [OxWearables/ssl-wearables](https://github.com/OxWearables/ssl-wearables), Copyright © 2022, University of Oxford. It is under an [academic, non-commercial license](ssl_wearables/LICENSE.md), and the HR models here were fine-tuned from it. We thank its authors, the authors of the five HAR datasets, and the participants of the HR study.
+The code in `ssl_wearables/` comes from [OxWearables/ssl-wearables](https://github.com/OxWearables/ssl-wearables), Copyright © 2022, University of Oxford, under an [academic, non-commercial license](ssl_wearables/LICENSE.md). The HR models here were fine-tuned from it.
