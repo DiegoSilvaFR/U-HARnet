@@ -17,11 +17,13 @@ Each data point corresponds to one configuration, not one participant or fold.
 Coordinates are arithmetic means and errors are unweighted *sample SDs*
 (ddof=1), not standard errors/confidence intervals.
 Original frozen-encoder baseline (0%) appears once.
-For the combined figure, marker fill+shape encode method, dataset-colored
-marker outlines identify each dataset, and size encodes fine-tuning depth.
-An additional figure uses faint, unfilled grouping envelopes.
-No per-point labels or error bars on either combined plot.
-Individual dataset figures retain the old method-color styling.
+Main figure (paper Fig. 3): one panel per dataset in a single row. Color and
+shape encode the HR head, open markers are partial (25%) and filled markers full
+(100%) fine-tuning, and the star with gray lines is the original encoder (0%).
+Every marker sits at its exact mean, and axis ranges differ between panels.
+Optional all-in-one figure (--single-panel): marker fill+shape encode method,
+dataset-colored marker outlines identify each dataset, and size encodes depth.
+No per-point labels or error bars on either plot.
 Retrieval uses per-subject Macro-R@1. Classification macro-F1 uses its own
 LOSO evaluation units. Means and sample SDs are computed independently.
 
@@ -52,6 +54,22 @@ METHODS = {
 }
 ORIGINAL = {"label": "Original encoder", "color": "#757575", "marker": "*"}
 AREA = {0: 160, 25: 78, 100: 145}
+# Styles of the five-panel figure: (label, color, marker, marker area).
+PANEL_HEADS = {
+    "gaussian":   ("Gaussian",              "#D95F02", "o", 30),
+    "student_t":  ("Student-$t$",           "#7B52AB", "s", 30),
+    "mc_dropout": ("MC Dropout (MSE loss)", "#00857A", "D", 25),
+}
+PANEL_ORIGINAL = {"label": "Heads-only (original encoder)", "color": "#555555"}
+PANEL_RC = {
+    "font.family": "sans-serif", "font.sans-serif": ["DejaVu Sans"], "font.size": 8,
+    "axes.titlesize": 8, "axes.labelsize": 8, "axes.linewidth": 0.6,
+    "legend.fontsize": 7.5, "patch.linewidth": 0.6,
+    "xtick.labelsize": 7, "xtick.major.size": 3, "xtick.major.width": 0.6,
+    "ytick.labelsize": 7, "ytick.major.size": 3, "ytick.major.width": 0.6,
+    "pdf.fonttype": 42, "ps.fonttype": 42,
+    "savefig.bbox": "tight", "savefig.dpi": 400,
+}
 DATASET_NAMES = {"CAPTURE24": "CAPTURE-24", "HARTH": "HARTH", "PAMAP": "PAMAP2",
                  "REALWORLD": "REALWORLD", "USC": "USC-HAD"}
 
@@ -285,134 +303,58 @@ def plot_combined(by_dataset, outstem, *, group_envelopes=False):
         fig.savefig(str(outstem) + '.' + ext, dpi=350, facecolor='white', transparent=True)
     plt.close(fig)
 
-def _nonoverlapping_marker_positions(ax, group, margin_pt=1.5):
-    """Spread colliding markers slightly in display space (points, not data units).
-
-    Return shifted *plotting* positions and the shift in typographic points.
-    The underlying values in `group` (and the output CSV) are never changed.
-    Use lines back to the real coordinates when drawing displaced markers.
-    """
-    if not group:
-        return np.empty((0, 2)), np.empty((0,))
-
-    original = np.asarray([(r['macro_r1_mean'], r['macro_f1_mean'])
-                           for r in group], dtype=float)
-    # Convert to physical plotting units so the result is independent of
-    # the x/y data ranges, axis aspect ratio, and figure DPI.
-    points_pt = ax.transData.transform(original) * 72.0 / ax.figure.dpi
-    radius_pt = np.asarray([np.sqrt(AREA[r['finetune_pct']]) / 2 + 1.0
-                            for r in group], dtype=float)
-    shifts = np.zeros_like(points_pt)
-
-    # Iterative symmetric repulsion is deterministic, handles groups of 3+
-    # overlapping markers, and leaves isolated markers exactly in place.
-    for _ in range(180):
-        clashes = 0
-        for i in range(len(group)):
-            for j in range(i + 1, len(group)):
-                delta = (points_pt[j] + shifts[j]) - (points_pt[i] + shifts[i])
-                distance = float(np.linalg.norm(delta))
-                needed = radius_pt[i] + radius_pt[j] + margin_pt
-                if distance >= needed - 0.02:
-                    continue
-                clashes += 1
-                if distance < 1e-7:
-                    # Stable direction for genuinely identical data points.
-                    angle = ((i + 1) * 1.618 + (j + 1) * .618) * np.pi
-                    direction = np.array([np.cos(angle), np.sin(angle)])
-                else:
-                    direction = delta / distance
-                push = (needed - distance + .03) / 2
-                shifts[i] -= direction * push
-                shifts[j] += direction * push
-        if not clashes:
-            break
-
-    moved_in_pixels = ax.transData.transform(original) + shifts * ax.figure.dpi / 72.0
-    shifted_positions = ax.transData.inverted().transform(moved_in_pixels)
-    distances_pt = np.linalg.norm(shifts, axis=1)
-    return shifted_positions, distances_pt
-
 
 def plot_dataset_panels(by_dataset, outstem):
-    """One publication figure with five dataset panels and one shared legend.
+    """Paper Fig. 3: one panel per dataset in a single row, with a shared legend.
 
-    Each panel shows its own tick numbers and axis labels. The horizontal
-    coordinate is the mean of subject-level Macro-R@1 scores.
+    Panels follow the order of DATASET_NAMES, whatever the order of the inputs.
+    Needs matplotlib >= 3.7 for the legend outside the panels.
     """
-    fig = plt.figure(figsize=(14.1, 7.4))
-    # Compact centered 3+2 layout with the shared legend below the panels.
-    gs = fig.add_gridspec(2, 6, left=.070, right=.987, top=.965,
-                          bottom=.195, wspace=.50, hspace=.20)
-    positions = [gs[0, 0:2], gs[0, 2:4], gs[0, 4:6],
-                 gs[1, 1:3], gs[1, 3:5]]
-    rows = [r for group in by_dataset.values() for r in group]
-    (xmin, xmax), (ymin, ymax) = _axis_limits(rows, mean_only=True)
-    xpad = (xmax - xmin) * 0.03
-    ypad = (ymax - ymin) * 0.04
-    limits = (max(0, xmin-xpad), min(1, xmax+xpad),
-              max(0, ymin-ypad), min(1, ymax+ypad))
+    order = list(DATASET_NAMES.values())
+    datasets = sorted(by_dataset, key=lambda d: order.index(d) if d in order else len(order))
 
-    for (dataset, group), position in zip(by_dataset.items(), positions):
-        ax = fig.add_subplot(position)
-        ax.set_axisbelow(True)
-        ax.grid(True, color="#D6D6D671", linewidth=1, alpha=1)
-        # Set fixed axis limits BEFORE calculating overlap in display units.
-        ax.set_xlim(limits[:2])
-        ax.set_ylim(limits[2:])
-        shifted, distances_pt = _nonoverlapping_marker_positions(ax, group)
-
-        # Show the true positions by a fine leader line whenever a marker
-        # had to move. Points that do not collide stay at their exact values.
-        for r, (px, py), moved_pt in zip(group, shifted, distances_pt):
-            if moved_pt > .75:
-                ax.plot([r['macro_r1_mean'], px], [r['macro_f1_mean'], py],
-                        color='#777777', linewidth=.75, alpha=.65,
-                        solid_capstyle='round', zorder=2)
-                ax.plot(r['macro_r1_mean'], r['macro_f1_mean'],
-                        marker='.', markersize=2.5, color='#777777',
-                        alpha=.8, linestyle='None', zorder=3)
-
-        for depth in (100, 25, 0):
-            for r, (px, py) in zip(group, shifted):
-                if r['finetune_pct'] != depth:
+    with plt.rc_context(PANEL_RC):
+        fig, axes = plt.subplots(1, len(datasets), figsize=(1.4 * len(datasets), 1.95),
+                                 layout="constrained", squeeze=False)
+        axes = axes[0]
+        for ax, dataset in zip(axes, datasets):
+            group = by_dataset[dataset]
+            for r in group:
+                x, y, depth = r["macro_r1_mean"], r["macro_f1_mean"], r["finetune_pct"]
+                if depth == 0:
+                    ax.axhline(y, color="#BBBBBB", linewidth=.7, zorder=1)
+                    ax.axvline(x, color="#BBBBBB", linewidth=.7, zorder=1)
+                    ax.scatter(x, y, s=62, marker="*", color=PANEL_ORIGINAL["color"],
+                               edgecolor="white", linewidth=.4, zorder=6)
                     continue
-                style = ORIGINAL if depth == 0 else METHODS[r['method']]
-                ax.scatter(px, py,
-                           c=style['color'], s=AREA[depth],
-                           marker=style['marker'], edgecolors='white',
-                           linewidths=.9, zorder=6 if depth == 0 else (5 if depth == 25 else 4))
-        ax.text(0.03, 0.95, dataset, transform=ax.transAxes,
-                ha='left', va='top', fontsize=11, weight='bold',
-                bbox=dict(facecolor='white', edgecolor='none', alpha=0.78, pad=1.5))
-        ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
-        ax.yaxis.set_major_locator(MaxNLocator(nbins=4))
-        ax.xaxis.set_major_formatter(FormatStrFormatter('%.2f'))
-        ax.yaxis.set_major_formatter(FormatStrFormatter('%.2f'))
-        ax.tick_params(labelsize=9, direction='out', labelleft=True, labelbottom=True)
-        ax.set_xlabel('Macro-R@1', fontsize=10)
-        ax.set_ylabel('macro-F1', fontsize=10)
-    legend_handles = [Line2D([], [], marker=style['marker'], linestyle='None',
-                             markerfacecolor=style['color'], markeredgecolor='white',
-                             markeredgewidth=.8, color='none', markersize=9,
-                             label=style['label'])
-                      for style in METHODS.values()]
-    legend_handles.append(Line2D([], [], marker=ORIGINAL['marker'], linestyle='None',
-                                 markerfacecolor=ORIGINAL['color'], markeredgecolor='white',
-                                 markeredgewidth=.8, color='none', markersize=10,
-                                 label='Original encoder (0%)'))
-    fig.legend(handles=legend_handles, loc='lower center',
-               bbox_to_anchor=(.5, .07), ncol=4, frameon=False,
-               title='', title_fontsize=11,
-               fontsize=10, borderaxespad=0)
-    fig.text(.5, .035,
-             'Small markers: 25% fine-tuning     '
-             'Large markers: 100% fine-tuning     '
-             'Star: original encoder (0%)',
-             ha='center', va='bottom', fontsize=10)
-    for ext in ('png', 'pdf'):
-        fig.savefig(str(outstem) + '.' + ext, dpi=350, facecolor='white')
-    plt.close(fig)
+                _, color, marker, area = PANEL_HEADS[r["method"]]
+                ax.scatter(x, y, s=area, marker=marker, edgecolor=color, linewidth=1.1,
+                           facecolor=color if depth == 100 else "white",
+                           zorder=4 if depth == 100 else 5)
+            ax.margins(.13)
+            ax.set_title("%s ($N_S$=%d)" % (dataset, group[0]["n_macro_r1"]))
+            ax.set_xlabel("Macro-R@1")
+            ax.xaxis.set_major_locator(MaxNLocator(3))
+            ax.yaxis.set_major_locator(MaxNLocator(5))
+            # CAPTURE-24 spans about 0.01 in Macro-R@1 and needs a third decimal.
+            narrow = np.ptp([r["macro_r1_mean"] for r in group]) < .02
+            ax.xaxis.set_major_formatter(FormatStrFormatter("%.3f" if narrow else "%.2f"))
+            ax.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+        axes[0].set_ylabel("Macro-F1")
+
+        handles = [Line2D([], [], marker="*", linestyle="", color=PANEL_ORIGINAL["color"],
+                          markersize=8, label=PANEL_ORIGINAL["label"])]
+        handles += [Line2D([], [], marker=marker, linestyle="", color=color,
+                           markersize=5, label=label)
+                    for label, color, marker, _ in PANEL_HEADS.values()]
+        handles += [Line2D([], [], marker="o", linestyle="", markeredgecolor="#333333",
+                           markerfacecolor=fill, markersize=5, label=label)
+                    for fill, label in (("white", "Partial FT"), ("#333333", "Full FT"))]
+        fig.legend(handles=handles, loc="outside lower center", ncols=len(handles),
+                   frameon=False, handletextpad=.2, columnspacing=1.2)
+        for ext in ("png", "pdf"):
+            fig.savefig(str(outstem) + "." + ext, facecolor="white")
+        plt.close(fig)
 
 
 def main():
@@ -452,7 +394,7 @@ def main():
     if len(datasets) > 1:
         outstem = args.output_dir / 'r1_vs_macro_f1_dataset_panels'
         plot_dataset_panels(datasets, outstem)
-        print('Recommended figure (five datasets):', str(outstem) + '.png/.pdf')
+        print('Dataset panels (paper Fig. 3):', str(outstem) + '.png/.pdf')
         if args.single_panel:
             outstem = args.output_dir / 'r1_vs_macro_f1_all_datasets'
             plot_combined(datasets, outstem, group_envelopes=False)
